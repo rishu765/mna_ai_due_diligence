@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -60,6 +61,28 @@ class CreatePilotDealRequest(BaseModel):
     unit: str = Field(default="units", min_length=1, max_length=40)
     workstreams: tuple[str, ...] = ()
     notes: str | None = Field(default=None, max_length=2_000)
+
+
+class EquitySearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(min_length=1, max_length=500)
+
+
+class EquityScenarioRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    currency: str = Field(min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
+    period: str = Field(min_length=1, max_length=80)
+    share_price: Decimal = Field(gt=0, max_digits=12, decimal_places=6)
+    diluted_shares_millions: Decimal = Field(gt=0, max_digits=12, decimal_places=6)
+    debt_millions: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=6)
+    cash_millions: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=6)
+    revenue_millions: Decimal | None = Field(default=None, max_digits=12, decimal_places=6)
+    ebitda_millions: Decimal | None = Field(default=None, max_digits=12, decimal_places=6)
+    net_income_millions: Decimal | None = Field(default=None, max_digits=12, decimal_places=6)
+    operating_cash_flow_millions: Decimal | None = Field(default=None, max_digits=12, decimal_places=6)
+    capex_millions: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=6)
 
 
 class AssignDealRoleRequest(BaseModel):

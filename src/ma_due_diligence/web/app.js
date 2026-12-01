@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const state = { token: null, user: null, deals: [], deal: null, documents: [], methodology: null, aiPolicy: null, run: null, reviewHistory: null, report: null };
+  const state = { token: null, user: null, deals: [], deal: null, documents: [], methodology: null, aiPolicy: null, run: null, reviewHistory: null, report: null, equityBrief: null };
   const loginView = document.querySelector("#login-view");
   const application = document.querySelector("#application");
   const pageContent = document.querySelector("#page-content");
@@ -12,6 +12,11 @@
   document.querySelector("#login-form").addEventListener("submit", login);
   document.querySelector("#logout-button").addEventListener("click", logout);
   document.querySelector("#create-deal-form").addEventListener("submit", createDeal);
+  document.querySelector("#workspace-type").addEventListener("change", (event) => {
+    const equity = event.currentTarget.value === "equity_research";
+    document.querySelector("#buyer-field").hidden = equity;
+    if (equity) document.querySelector('[name="buyer_name"]').value = "";
+  });
   document.querySelectorAll("[data-route]").forEach((element) => {
     element.addEventListener("click", (event) => {
       event.preventDefault();
@@ -85,6 +90,7 @@
     state.run = null;
     state.reviewHistory = null;
     state.report = null;
+    state.equityBrief = null;
     application.hidden = true;
     loginView.hidden = false;
     document.querySelector("#password").value = "";
@@ -105,6 +111,7 @@
       deals: renderDeals,
       overview: renderOverview,
       documents: renderDocuments,
+      equity: renderEquity,
       analysis: renderAnalysis,
       findings: renderFindings,
       financials: renderFinancials,
@@ -123,15 +130,20 @@
     state.run = null;
     state.reviewHistory = null;
     state.report = null;
+    state.equityBrief = null;
+    const equity = state.deal.transaction_type === "equity_research";
     document.querySelectorAll(".nav-item").forEach((item) => {
+      item.hidden = equity ? ["analysis", "findings", "financials", "review", "report"].includes(item.dataset.route) : item.dataset.route === "equity";
       if (item.dataset.route !== "deals") item.disabled = false;
     });
-    pageContent.innerHTML = loading("Restoring the latest persisted run…");
-    try {
-      state.run = await api(`/pilot/deals/${dealId}/runs/latest`);
-      if (state.run) state.deal.status = state.run.status;
-    } catch (failure) {
-      toast(failure.message, true);
+    if (!equity) {
+      pageContent.innerHTML = loading("Restoring the latest persisted run…");
+      try {
+        state.run = await api(`/pilot/deals/${dealId}/runs/latest`);
+        if (state.run) state.deal.status = state.run.status;
+      } catch (failure) {
+        toast(failure.message, true);
+      }
     }
     if (!state.deal || state.deal.deal_id !== dealId) return;
     route("overview");
@@ -143,7 +155,9 @@
     state.aiPolicy = null;
     state.run = null;
     state.reviewHistory = null;
+    state.equityBrief = null;
     document.querySelectorAll(".nav-item").forEach((item) => {
+      item.hidden = item.dataset.route === "equity";
       if (item.dataset.route !== "deals") item.disabled = true;
     });
     setHeading("Deals", "Deal workspaces");
@@ -165,7 +179,7 @@
           </article>`).join("")
       : `<div class="panel empty-state"><div class="empty-icon">◆</div><h3>No deals assigned</h3><p>Ask a pilot administrator to assign you to a deal workspace.</p></div>`;
     pageContent.innerHTML = `
-      <div class="page-heading"><div><h2>Your transactions</h2><p>Open a controlled workspace to review its evidence and decisions.</p></div>${createButton}</div>
+      <div class="page-heading"><div><h2>Your workspaces</h2><p>Open an M&amp;A deal or public equity research workspace.</p></div>${createButton}</div>
       <div class="card-grid">${cards}</div>`;
     pageContent.querySelectorAll("[data-deal-id]").forEach((button) => {
       button.addEventListener("click", () => setDeal(button.dataset.dealId));
@@ -174,6 +188,13 @@
   }
 
   function renderOverview() {
+    if (state.deal.transaction_type === "equity_research") {
+      setHeading(`Equity / ${state.deal.name}`, "Company overview");
+      pageContent.innerHTML = `<div class="page-heading"><div><h2>${escapeHtml(state.deal.target_name)}</h2><p>Public equity research · workspace as of ${escapeHtml(state.deal.as_of_date)}</p></div></div>
+        <section class="panel"><h3>Evidence-first research</h3><p class="muted">Upload public filings and earnings materials, then inspect source-linked evidence across six research topics. This workspace has no live market feed or automated investment recommendation.</p><button class="button button-primary" data-action="equity" type="button">Open equity research</button></section>`;
+      bindRouteButtons();
+      return;
+    }
     setHeading(`Deals / ${state.deal.name}`, "Executive overview");
     const run = state.run;
     const financial = run?.financial;
@@ -194,7 +215,7 @@
   }
 
   async function renderDocuments() {
-    setHeading(`Deals / ${state.deal.name}`, "Documents");
+    setHeading(`${state.deal.transaction_type === "equity_research" ? "Equity" : "Deals"} / ${state.deal.name}`, "Documents");
     const dealId = state.deal.deal_id;
     pageContent.innerHTML = loading("Loading the encrypted document inventory…");
     try {
@@ -210,7 +231,7 @@
       ? `<div class="document-list">${state.documents.map(documentRow).join("")}</div>`
       : empty("▤", "No pilot documents uploaded", "Upload supported PDF, XLSX, CSV, TXT, Markdown, or HTML files. Each file is validated, screened, encrypted, parsed, and retained with a visible status.");
     pageContent.innerHTML = `
-      <div class="page-heading"><div><h2>Virtual data room</h2><p>Encrypted document inventory, processing status, and recoverable exceptions.</p></div><label class="button button-primary upload-button">Upload documents<input id="document-upload" type="file" multiple hidden accept=".pdf,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" /></label></div>
+      <div class="page-heading"><div><h2>${state.deal.transaction_type === "equity_research" ? "Public document library" : "Virtual data room"}</h2><p>Encrypted document inventory, processing status, and recoverable exceptions.</p></div><label class="button button-primary upload-button">Upload documents<input id="document-upload" type="file" multiple hidden accept=".pdf,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" /></label></div>
       <div class="stats">${stat("Uploaded", state.documents.length)}${stat("Indexed", indexed)}${stat("Exceptions", exceptions)}${stat("Maximum file", "50 MB")}</div>
       <p id="upload-progress" class="muted">Files are processed independently; one failure does not discard the batch.</p>
       ${rows}`;
@@ -249,6 +270,7 @@
         failures.push(`${file.name}: ${failure.message}`);
       }
     }
+    state.equityBrief = null;
     input.disabled = false;
     input.value = "";
     toast(`${accepted} of ${files.length} documents processed${failures.length ? `; ${failures.length} rejected` : ""}.`, Boolean(failures.length));
@@ -271,6 +293,108 @@
       <div><h3>${escapeHtml(item.filename)}</h3><p>${escapeHtml(details)}</p>${issues.length ? `<small>${escapeHtml(issues.join(" · "))}</small>` : ""}</div>
       ${status(item.status)}
     </article>`;
+  }
+
+  async function renderEquity() {
+    const dealId = state.deal.deal_id;
+    setHeading(`Equity / ${state.deal.name}`, "Equity research");
+    pageContent.innerHTML = loading("Reviewing indexed public documents…");
+    try {
+      state.equityBrief = await api(`/pilot/deals/${dealId}/equity-research/brief`);
+    } catch (failure) {
+      pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+      return;
+    }
+    if (!state.deal || state.deal.deal_id !== dealId) return;
+    const brief = state.equityBrief;
+    const gaps = brief.sections.filter((section) => section.status === "evidence_gap").length;
+    pageContent.innerHTML = `
+      <div class="page-heading"><div><h2>${escapeHtml(brief.company)}</h2><p>Source-linked research working paper · workspace as of ${escapeHtml(brief.as_of_date)}</p></div>
+        <button id="equity-export" class="button button-secondary" type="button" ${brief.document_count ? "" : "disabled"}>Download working paper</button></div>
+      <div class="stats">${stat("Indexed sources", brief.document_count)}${stat("Evidence chunks", brief.chunk_count)}${stat("Topics", brief.sections.length)}${stat("Evidence gaps", gaps)}</div>
+      <section class="panel"><p class="warning-box">Evidence matches are leads for analyst verification. No live market prices, automated valuation, target price, or buy/sell rating.</p>
+        <p class="muted">Upload annual reports, quarterly results, earnings releases, and investor materials for this company. Check company identity and reporting periods in every source.</p>
+        <button class="button button-secondary" data-action="documents" type="button">Manage documents</button></section>
+      <section class="panel"><h3>Ask your documents</h3><form id="equity-search-form" class="research-search"><input name="question" required maxlength="500" placeholder="For example: How did revenue change?" aria-label="Research question" /><button class="button button-primary" type="submit">Find evidence</button></form><div id="equity-search-results" aria-live="polite"></div></section>
+      <section class="panel"><h3>Valuation scenario</h3><p class="muted">Enter analyst-supplied figures to inspect deterministic calculations. Amounts and diluted shares are in millions. Confirm every input against a source before use.</p>
+        <form id="equity-scenario-form"><div class="field-grid">
+          <label>Reporting period<input name="period" required maxlength="80" placeholder="FY2025 or LTM Sep 2026" /></label>
+          <label>Share price (${escapeHtml(state.deal.reporting_currency)} per share)<input name="share_price" type="number" min="0.000001" step="any" required /></label>
+          <label>Diluted shares (millions)<input name="diluted_shares_millions" type="number" min="0.000001" step="any" required /></label>
+          <label>Debt (millions)<input name="debt_millions" type="number" min="0" step="any" /></label>
+          <label>Cash (millions)<input name="cash_millions" type="number" min="0" step="any" /></label>
+          <label>Revenue (millions)<input name="revenue_millions" type="number" step="any" /></label>
+          <label>EBITDA (millions)<input name="ebitda_millions" type="number" step="any" /></label>
+          <label>Net income (millions)<input name="net_income_millions" type="number" step="any" /></label>
+          <label>Operating cash flow (millions)<input name="operating_cash_flow_millions" type="number" step="any" /></label>
+          <label>Capital expenditure (millions)<input name="capex_millions" type="number" min="0" step="any" /></label>
+        </div><button class="button button-primary" type="submit">Calculate scenario</button></form><div id="equity-scenario-results" aria-live="polite"></div></section>
+      ${brief.sections.map((section) => `<section class="panel research-topic"><div class="page-heading"><div><h3>${escapeHtml(section.title)}</h3><p>${escapeHtml(section.question)}</p></div>${status(section.status)}</div>${section.evidence.length ? researchEvidence(section.evidence) : '<p class="warning-box">Evidence gap: no matching excerpt found. Add a relevant source or investigate manually.</p>'}</section>`).join("")}
+      <section class="panel"><h3>Method and limits</h3><p class="muted">${escapeHtml(brief.method)}</p><ul>${brief.limitations.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></section>`;
+    document.querySelector("#equity-search-form").addEventListener("submit", searchEquity);
+    document.querySelector("#equity-scenario-form").addEventListener("submit", calculateEquityScenario);
+    document.querySelector("#equity-export").addEventListener("click", exportEquity);
+    bindRouteButtons();
+  }
+
+  function researchEvidence(items) {
+    return `<div class="research-evidence">${items.map((item) => {
+      const location = [item.pages?.length ? `page ${item.pages.join(", ")}` : null, item.sheet_name ? `sheet ${item.sheet_name}` : null, item.cell_range, item.section].filter(Boolean).join(" · ");
+      return `<article class="research-source"><strong>${escapeHtml(item.filename)}</strong><small>${escapeHtml(location || "Location unavailable")} · ${escapeHtml(item.chunk_id)}</small><blockquote>${escapeHtml(item.text)}</blockquote></article>`;
+    }).join("")}</div>`;
+  }
+
+  async function searchEquity(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const results = document.querySelector("#equity-search-results");
+    setBusy(form, true);
+    results.innerHTML = loading("Searching indexed evidence…");
+    try {
+      const found = await api(`/pilot/deals/${state.deal.deal_id}/equity-research/search`, {
+        method: "POST", body: JSON.stringify({ question: form.question.value }),
+      });
+      results.innerHTML = `<p class="muted">${escapeHtml(found.warning)}</p>${researchEvidence(found.evidence)}`;
+    } catch (failure) {
+      results.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+    } finally { setBusy(form, false); }
+  }
+
+  async function calculateEquityScenario(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const results = document.querySelector("#equity-scenario-results");
+    const fields = new FormData(form);
+    const payload = { currency: state.deal.reporting_currency };
+    for (const [key, value] of fields.entries()) payload[key] = value === "" ? null : value;
+    setBusy(form, true);
+    try {
+      const scenario = await api(`/pilot/deals/${state.deal.deal_id}/equity-research/scenario`, {
+        method: "POST", body: JSON.stringify(payload),
+      });
+      results.innerHTML = `<p class="warning-box">${escapeHtml(scenario.basis)} ${escapeHtml(scenario.warning)}</p>
+        <div class="financial-grid">${scenario.calculations.map((item) => `<div class="financial-value"><span>${escapeHtml(item.label)}</span><strong>${escapeHtml(item.value)} ${escapeHtml(item.unit)}</strong><small>${escapeHtml(item.formula)}</small></div>`).join("")}</div>
+        ${scenario.gaps.length ? `<p class="muted"><strong>Uncalculated:</strong> ${scenario.gaps.map(escapeHtml).join(" ")}</p>` : ""}`;
+    } catch (failure) { results.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`; }
+    finally { setBusy(form, false); }
+  }
+
+  async function exportEquity(event) {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const response = await fetch(`/pilot/deals/${state.deal.deal_id}/equity-research/export.md`, { headers: { Authorization: `Bearer ${state.token}` } });
+      if (!response.ok) throw new Error("Working paper could not be downloaded.");
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "equity-evidence-working-paper.md";
+      link.click();
+      URL.revokeObjectURL(url);
+      toast("Evidence working paper downloaded.");
+    } catch (failure) { toast(failure.message, true); }
+    finally { button.disabled = false; }
   }
 
   function renderAnalysis() {
@@ -591,13 +715,13 @@
           transaction_type: fields.get("transaction_type"),
           reporting_currency: fields.get("reporting_currency"),
           as_of_date: fields.get("as_of_date"),
-          workstreams: ["financial", "commercial", "legal_contractual", "operational"],
+          workstreams: fields.get("transaction_type") === "equity_research" ? [] : ["financial", "commercial", "legal_contractual", "operational"],
           notes: fields.get("notes") || null,
         }),
       });
       state.deals.unshift(created);
       dialog.close();
-      toast("Deal workspace created.");
+      toast("Workspace created.");
       renderDeals();
     } catch (failure) {
       error.textContent = failure.message;
