@@ -9,11 +9,16 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ma_due_diligence.domain import ReviewActionType
+from ma_due_diligence.financial.equity_valuation import (
+    EquityScenarioInputs,
+    EquityScenarioPayload,
+    equity_scenario,
+)
 from ma_due_diligence.financial.methodology import engagement_methodology_payload
 from ma_due_diligence.persistence import PilotAuditEvent, PilotDatabase, PilotDealRecord
 from ma_due_diligence.security import (
@@ -28,6 +33,12 @@ from ma_due_diligence.security.service import PilotAuthService
 from ma_due_diligence.workflow_final import HumanReviewSubmission, ReviewDecision
 from ma_due_diligence.workflow_final.models import WorkflowState, WorkflowStatus
 
+from .equity_research import (
+    EquityResearchService,
+    ResearchBriefPayload,
+    ResearchSearchPayload,
+    brief_markdown,
+)
 from .pilot_ai import (
     AiBudgetError,
     AiOutputValidationError,
@@ -46,6 +57,8 @@ from .pilot_schemas import (
     AssignDealRoleRequest,
     CreatePilotDealRequest,
     DealMembershipResponse,
+    EquityScenarioRequest,
+    EquitySearchRequest,
     PilotDealResponse,
     PilotDocumentBatchResponse,
     PilotDocumentResponse,
@@ -197,6 +210,8 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
     ) -> dict[str, object]:
         if not authenticated.is_pilot_admin:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="access denied")
+        if payload.transaction_type == "equity_research" and payload.buyer_name is not None:
+            raise HTTPException(status_code=422, detail="equity workspaces do not have a buyer")
         now = datetime.now(UTC)
         try:
             deal = PilotDealRecord(
@@ -219,6 +234,82 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(error)) from error
         context.database.create_deal(deal)
         return _deal_payload(deal)
+
+    @app.get("/pilot/deals/{deal_id}/equity-research/brief")
+    def equity_brief(
+        deal_id: str,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> ResearchBriefPayload:
+        try:
+            context.auth.require_permission(authenticated, deal_id, Permission.DEAL_READ)
+            return EquityResearchService(context.database).brief(deal_id)
+        except (AuthorizationError, KeyError) as error:
+            raise HTTPException(status_code=404, detail="workspace not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/pilot/deals/{deal_id}/equity-research/search")
+    def equity_search(
+        deal_id: str,
+        payload: EquitySearchRequest,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> ResearchSearchPayload:
+        try:
+            context.auth.require_permission(authenticated, deal_id, Permission.DEAL_READ)
+            return EquityResearchService(context.database).search(deal_id, payload.question)
+        except (AuthorizationError, KeyError) as error:
+            raise HTTPException(status_code=404, detail="workspace not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/pilot/deals/{deal_id}/equity-research/scenario")
+    def calculate_equity_scenario(
+        deal_id: str,
+        payload: EquityScenarioRequest,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> EquityScenarioPayload:
+        try:
+            context.auth.require_permission(authenticated, deal_id, Permission.ANALYSIS_RUN)
+            deal = context.database.get_deal(deal_id)
+            if deal is None:
+                raise KeyError("workspace not found")
+        except (AuthorizationError, KeyError) as error:
+            raise HTTPException(status_code=404, detail="workspace not found") from error
+        if deal.transaction_type != "equity_research":
+            raise HTTPException(status_code=409, detail="equity research requires an equity workspace")
+        if payload.currency != deal.reporting_currency:
+            raise HTTPException(status_code=422, detail="scenario currency must match workspace currency")
+        return equity_scenario(EquityScenarioInputs(**payload.model_dump()))
+
+    @app.get("/pilot/deals/{deal_id}/equity-research/export.md")
+    def export_equity_brief(
+        deal_id: str,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> PlainTextResponse:
+        try:
+            context.auth.require_permission(authenticated, deal_id, Permission.ANALYSIS_RUN)
+            brief = EquityResearchService(context.database).brief(deal_id)
+        except (AuthorizationError, KeyError) as error:
+            raise HTTPException(status_code=404, detail="workspace not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        context.database.append_audit_event(
+            PilotAuditEvent(
+                event_id=f"audit-{uuid4().hex}",
+                deal_id=deal_id,
+                actor_id=authenticated.user_id,
+                action="equity_working_paper_exported",
+                object_type="deal",
+                object_id=deal_id,
+                detail={"document_count": brief["document_count"]},
+                occurred_at=datetime.now(UTC),
+            )
+        )
+        return PlainTextResponse(
+            brief_markdown(brief),
+            media_type="text/markdown",
+            headers={"Content-Disposition": 'attachment; filename="equity-evidence-working-paper.md"'},
+        )
 
     @app.get("/pilot/deals/{deal_id}", response_model=PilotDealResponse)
     def get_deal(
@@ -393,6 +484,9 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         runs = _runs_or_503(context)
         try:
             context.auth.require_permission(authenticated, deal_id, Permission.ANALYSIS_RUN)
+            deal = context.database.get_deal(deal_id)
+            if deal is not None and deal.transaction_type == "equity_research":
+                raise HTTPException(status_code=409, detail="use the equity research workflow")
             state = runs.start_demo_run(deal_id=deal_id, actor_id=authenticated.user_id)
         except AuthorizationError as error:
             raise HTTPException(

@@ -117,6 +117,10 @@ review, the human approval gate, and the final report. It uses the persistent, e
 deal-isolated pilot services from Steps 4–5. Step 7 adds the real-document intake and transparent
 processing inventory while preserving the synthetic label on the current analysis run.
 
+A separate [public equity research workspace](docs/EQUITY_RESEARCH.md) reviews uploaded public
+company documents through source-linked topic cards, evidence search, and a Markdown working
+paper. It is an offline research aid without live market data or investment recommendations.
+
 The Step 7 document inventory now accepts supported real files and makes indexed, partial, failed,
 and rejected outcomes visible. Accepted sources are encrypted and converted to durable deal-scoped
 chunks, but the V1 analysis button deliberately continues to use the labelled synthetic VDR until a

@@ -76,6 +76,9 @@
           <button class="nav-item" data-route="documents" type="button" disabled>
             <span aria-hidden="true">▤</span> Documents
           </button>
+          <button class="nav-item" data-route="equity" type="button" disabled hidden>
+            <span aria-hidden="true">◈</span> Equity research
+          </button>
           <button class="nav-item" data-route="analysis" type="button" disabled>
             <span aria-hidden="true">◎</span> Analysis
           </button>
@@ -121,20 +124,21 @@
         <div class="dialog-heading">
           <div>
             <p class="eyebrow">New workspace</p>
-            <h2>Create a deal</h2>
+            <h2>Create a workspace</h2>
           </div>
           <button class="icon-button" value="cancel" formmethod="dialog" aria-label="Close">×</button>
         </div>
         <div class="field-grid">
           <label>Deal name<input name="name" required value="Project Northstar" /></label>
           <label>Target company<input name="target_name" required value="SecureTech" /></label>
-          <label>Buyer / acquirer<input name="buyer_name" value="Northstar Holdings" /></label>
+          <label id="buyer-field">Buyer / acquirer<input name="buyer_name" value="Northstar Holdings" /></label>
           <label>
-            Transaction type
-            <select name="transaction_type">
+            Workspace type
+            <select id="workspace-type" name="transaction_type">
               <option value="acquisition">Acquisition</option>
               <option value="merger">Merger</option>
               <option value="minority_investment">Minority investment</option>
+              <option value="equity_research">Public equity research</option>
             </select>
           </label>
           <label>Reporting currency<input name="reporting_currency" value="GBP" maxlength="3" /></label>
@@ -152,6 +156,6 @@
       </form>
     </dialog>
 
-    <script src="/assets/app.js?v=12" defer></script>
+    <script src="/assets/app.js?v=13" defer></script>
   </body>
 </html>
