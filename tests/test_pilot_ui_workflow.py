@@ -101,6 +101,7 @@ def test_packaged_ui_is_served_with_accessible_sign_in(tmp_path: Path) -> None:
     styles = client.get("/assets/styles.css")
 
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-cache"
     assert "DealLens" in response.text
     assert "Sign in to your deal workspace" in response.text
     assert script.status_code == 200
@@ -140,6 +141,121 @@ def test_runtime_bootstraps_configured_administrator(
 
     assert response.status_code == 200
     assert response.json()["user"]["is_pilot_admin"] is True
+
+
+def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+    monkeypatch.setenv("MADD_CHECKPOINT_KEY", key)
+    monkeypatch.setenv("MADD_DOCUMENT_KEY", key)
+    monkeypatch.setenv("MADD_BOOTSTRAP_ADMIN_EMAIL", "upload-demo@example.com")
+    monkeypatch.setenv("MADD_BOOTSTRAP_ADMIN_PASSWORD", "upload demo password long enough")
+    runtime = PilotApplicationRuntime(tmp_path)
+    try:
+        client = TestClient(runtime.app)
+        login = client.post(
+            "/pilot/auth/login",
+            json={
+                "email": "upload-demo@example.com",
+                "password": "upload demo password long enough",
+            },
+        )
+        headers = _headers(str(login.json()["access_token"]))
+        deal = {
+            "name": "Maple acquisition",
+            "target_name": "Maple Instruments",
+            "buyer_name": "Evergreen Holdings",
+            "transaction_type": "acquisition",
+            "reporting_currency": "GBP",
+            "as_of_date": "2026-06-30",
+            "workstreams": ["financial", "commercial", "legal_contractual", "operational"],
+        }
+        deal_id = client.post("/pilot/deals", headers=headers, json=deal).json()["deal_id"]
+        other_id = client.post(
+            "/pilot/deals",
+            headers=headers,
+            json={**deal, "name": "Unrelated deal", "target_name": "Other Instruments"},
+        ).json()["deal_id"]
+        upload_headers = {
+            **headers,
+            "Content-Type": "text/plain",
+            "X-Upload-Batch": "batch-uploaded",
+        }
+
+        def upload(workspace: str, name: str, content: bytes) -> str:
+            result = client.post(
+                f"/pilot/deals/{workspace}/documents",
+                headers={**upload_headers, "X-Filename": name},
+                content=content,
+            )
+            assert result.status_code == 201, result.text
+            assert result.json()["status"] == "indexed"
+            return str(result.json()["document_id"])
+
+        upload(
+            other_id,
+            "audited_financial_statements_FY2025.txt",
+            b"Audited financial statements\nEBITDA | FY2025 GBP 999 million",
+        )
+        run_path = f"/pilot/deals/{deal_id}/runs"
+        empty = client.post(f"{run_path}?source=uploaded", headers=headers)
+        assert empty.status_code == 409
+        assert "Upload at least one" in empty.json()["detail"]
+
+        financial_id = upload(
+            deal_id,
+            "audited_financial_statements_FY2025.txt",
+            b"Audited financial statements\nRevenue | FY2025 GBP 80 million\n"
+            b"EBITDA | FY2025 GBP 7.5 million",
+        )
+        legal_id = upload(
+            deal_id,
+            "spruce_customer_contract.txt",
+            b"Customer agreement - Spruce Shops\n"
+            b"Section 7 Change of control. Spruce Shops consent is required before a change of control.",
+        )
+        response = client.post(f"{run_path}?source=uploaded", headers=headers)
+        assert response.status_code == 201, response.text
+        run = response.json()
+        assert run["source"] == "uploaded"
+        assert run["document_count"] == 2
+        assert {item["document_id"] for item in run["source_documents"]} == {financial_id, legal_id}
+        assert run["review_required"] is True
+        assert run["financial"]["reported_ebitda"] == "7.5"
+        assert run["financial"]["adjusted_ebitda"] is None
+        assert run["financial"]["normalized_nwc"] is None
+        assert run["financial"]["adjusted_net_debt"] is None
+        assert any(
+            "Spruce Shops" in evidence["source_text"] and evidence["document_id"] == legal_id
+            for finding in run["findings"]
+            for evidence in finding["evidence"]
+        )
+        status_path = f"{run_path}/{run['run_id']}"
+        assert client.get(f"{status_path}/report", headers=headers).status_code == 409
+        reviewed = client.post(
+            f"{status_path}/review",
+            headers=headers,
+            json={
+                "rationale": "Review of the uploaded test case.",
+                "decisions": [
+                    {
+                        "subject_type": "finding",
+                        "subject_id": item["finding_id"],
+                        "action": "approve_finding",
+                        "rationale": "Verified the test source.",
+                    }
+                    for item in run["findings"]
+                ],
+            },
+        )
+        assert reviewed.status_code == 200, reviewed.text
+        report = client.get(f"{status_path}/report", headers=headers)
+        assert report.status_code == 200, report.text
+        persisted = runtime.runs.state(deal_id=deal_id, run_id=run["run_id"])
+        assert "uploaded data room" in persisted["report"].limitations[0]
+    finally:
+        runtime.close()
 
 
 def test_latest_run_is_rehydrated_after_application_restart(

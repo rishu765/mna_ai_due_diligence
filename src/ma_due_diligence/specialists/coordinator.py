@@ -45,6 +45,7 @@ from ma_due_diligence.specialists.models import (
     SpecialistContext,
     SpecialistResult,
 )
+from ma_due_diligence.specialists.plans import COMMERCIAL_PLAN
 
 
 class SpecialistCoordinator:
@@ -74,6 +75,7 @@ class SpecialistCoordinator:
         facts: tuple[DiligenceFact, ...] = (),
         existing_findings: tuple[DiligenceFinding, ...] = (),
         financial_findings: tuple[FinancialFindingOutput, ...] = (),
+        use_demo_rules: bool = True,
     ) -> CoordinatorResult:
         evidence_by_agent: dict[str, tuple[DiligenceEvidenceResult, ...]] = {}
         warning_by_agent: dict[str, tuple[RetrievalWarning, ...]] = {}
@@ -83,7 +85,11 @@ class SpecialistCoordinator:
             collected: dict[str, DiligenceEvidenceResult] = {}
             warnings: list[RetrievalWarning] = []
             try:
-                for query in analyzer.retrieval_plan.queries:
+                plan = analyzer.retrieval_plan
+                queries = plan.queries
+                if not use_demo_rules and plan is COMMERCIAL_PLAN:
+                    queries = ("largest customer share of revenue concentration", *queries[1:])
+                for query in queries:
                     response = self._retriever.retrieve(
                         query,
                         filters=RetrievalFilters(
@@ -104,7 +110,9 @@ class SpecialistCoordinator:
                 evidence_by_agent[analyzer.agent_id.value] = ()
                 warning_by_agent[analyzer.agent_id.value] = ()
 
-        claims = extract_claims(tuple(all_results.values()), documents)
+        claims = extract_claims(
+            tuple(all_results.values()), documents, use_demo_rules=use_demo_rules
+        )
         investigation = self._investigator.compare(claims, engagement.engagement_id)
         claims = mark_claim_statuses(claims, investigation)
 
@@ -129,7 +137,12 @@ class SpecialistCoordinator:
             finding for result in specialist_results for finding in result.findings
         ) + conflict_findings(engagement.engagement_id, claims, investigation)
         consolidated = self._consolidator.consolidate(raw_findings)
-        compound = create_compound_customer_risk(engagement.engagement_id, consolidated)
+        # The demo knows its named counterparties. Uploaded evidence can concern unrelated parties.
+        compound = (
+            create_compound_customer_risk(engagement.engagement_id, consolidated)
+            if use_demo_rules
+            else None
+        )
         relationships = build_relationships(consolidated, compound)
         findings = consolidated if compound is None else (*consolidated, compound)
         missing = _deduplicate_missing(

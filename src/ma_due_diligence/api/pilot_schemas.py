@@ -81,7 +81,9 @@ class EquityScenarioRequest(BaseModel):
     revenue_millions: Decimal | None = Field(default=None, max_digits=12, decimal_places=6)
     ebitda_millions: Decimal | None = Field(default=None, max_digits=12, decimal_places=6)
     net_income_millions: Decimal | None = Field(default=None, max_digits=12, decimal_places=6)
-    operating_cash_flow_millions: Decimal | None = Field(default=None, max_digits=12, decimal_places=6)
+    operating_cash_flow_millions: Decimal | None = Field(
+        default=None, max_digits=12, decimal_places=6
+    )
     capex_millions: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=6)
 
 

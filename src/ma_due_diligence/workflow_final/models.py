@@ -114,7 +114,7 @@ class RetryPolicy:
 class WorkflowRequest:
     run_id: str
     engagement: DiligenceEngagement
-    manifest_path: Path
+    manifest_path: Path | None
     review_policy: ReviewPolicy = ReviewPolicy.WHEN_NEEDED
 
     def __post_init__(self) -> None:
