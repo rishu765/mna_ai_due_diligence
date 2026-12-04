@@ -24,8 +24,8 @@ logic or imply production readiness.
 In **Documents**, choose **Upload and run analysis** and select the extracted PDF, XLSX, CSV, text,
 Markdown, or HTML files. The app validates and indexes the files, then starts the four workstreams
 using readable documents from that workspace. If a file fails, the app shows the issue before
-starting. **Run analysis on existing uploads** starts a run with the readable files already stored.
-The **Analysis** screen lists the filenames included in each uploaded run.
+starting. On **Analysis**, **Run analysis on uploads** uses the readable files already stored.
+That screen also lists the filenames included in each uploaded run.
 
 Uploaded finance compares evidence-backed revenue and reported EBITDA where the period, currency,
 and units can be established. Adjusted EBITDA, normalized working capital, adjusted net debt, and

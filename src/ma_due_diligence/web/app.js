@@ -228,22 +228,17 @@
     const indexed = state.documents.filter((item) => item.status === "indexed").length;
     const exceptions = state.documents.filter((item) => ["partial", "failed"].includes(item.status)).length;
     const isEquity = state.deal.transaction_type === "equity_research";
-    const canAnalyze = state.documents.some((item) => ["indexed", "partial"].includes(item.status));
     const rows = state.documents.length
       ? `<div class="document-list">${state.documents.map(documentRow).join("")}</div>`
       : empty("▤", "No pilot documents uploaded", "Upload supported PDF, XLSX, CSV, TXT, Markdown, or HTML files. Each file is validated, screened, encrypted, parsed, and retained with a visible status.");
     pageContent.innerHTML = `
-      <div class="page-heading"><div><h2>${isEquity ? "Public document library" : "Virtual data room"}</h2><p>Encrypted document inventory, processing status, and recoverable exceptions.</p></div><div class="actions"><button class="button button-secondary" type="button" data-upload-input="document-upload">Upload documents</button><input id="document-upload" type="file" multiple hidden accept=".pdf,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" />${isEquity ? "" : '<button class="button button-primary" type="button" data-upload-input="upload-and-run">Upload and run analysis</button><input id="upload-and-run" type="file" multiple hidden accept=".pdf,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" />'}</div></div>
+      <div class="page-heading"><div><h2>${isEquity ? "Public document library" : "Virtual data room"}</h2><p>${isEquity ? "Encrypted document inventory and processing status." : "Select your files. Analysis starts after the batch is indexed."}</p></div><div><button class="button button-primary" id="choose-documents" type="button">${isEquity ? "Upload documents" : "Upload and run analysis"}</button><input id="document-upload" type="file" multiple hidden accept=".pdf,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" /></div></div>
       <div class="stats">${stat("Uploaded", state.documents.length)}${stat("Indexed", indexed)}${stat("Exceptions", exceptions)}${stat("Maximum file", "50 MB")}</div>
-      <p id="upload-progress" class="muted">Files are processed independently. Uploaded analysis uses readable documents from this workspace.</p>
-      ${!isEquity && canAnalyze ? '<button class="button button-secondary" type="button" data-run-source="uploaded">Run analysis on existing uploads</button>' : ""}
+      <p id="upload-progress" class="muted" aria-live="polite"></p>
       ${rows}`;
-    pageContent.querySelectorAll("[data-upload-input]").forEach((button) => {
-      const input = document.getElementById(button.dataset.uploadInput);
-      button.addEventListener("click", () => input.click());
-      input.addEventListener("change", uploadDocuments);
-    });
-    document.querySelector("[data-run-source]")?.addEventListener("click", startRun);
+    const input = document.querySelector("#document-upload");
+    document.querySelector("#choose-documents").addEventListener("click", () => input.click());
+    input.addEventListener("change", uploadDocuments);
   }
 
   async function uploadDocuments(event) {
@@ -252,10 +247,10 @@
     if (!files.length) return;
     const dealId = state.deal.deal_id;
     const token = state.token;
-    const runAfterUpload = input.id === "upload-and-run";
+    const runAfterUpload = state.deal.transaction_type !== "equity_research";
     const batchId = `batch-${crypto.randomUUID()}`;
     const progress = document.querySelector("#upload-progress");
-    pageContent.querySelectorAll("[data-upload-input], [data-run-source]").forEach((control) => { control.disabled = true; });
+    document.querySelector("#choose-documents").disabled = true;
     let accepted = 0;
     const failures = [];
     for (const [index, file] of files.entries()) {
@@ -294,7 +289,7 @@
     }
     await renderDocuments();
     if (failures.length) {
-      const message = runAfterUpload ? "Analysis is paused so you can review these upload issues. " : "";
+      const message = runAfterUpload ? "Review these upload issues, or open Analysis to run on the readable files. " : "";
       const element = document.querySelector("#upload-progress");
       if (element) element.textContent = message + failures.join(" · ");
     }
@@ -432,6 +427,16 @@
     }
     if (state.deal?.deal_id !== dealId || !document.querySelector('[data-route="analysis"].is-active')) return;
     const hasUploads = documents.some((item) => ["indexed", "partial"].includes(item.status));
+    const demoWorkspace = documents.length === 0 && state.run?.source === "demo";
+    const canStartBundledDemo = documents.length === 0 && !state.run;
+    const action = hasUploads
+      ? '<button class="button button-primary" type="button" data-run-source="uploaded">Run analysis on uploads</button>'
+      : demoWorkspace
+        ? '<button class="button button-primary" type="button" data-run-source="demo">Run demo analysis</button>'
+        : '<button class="button button-primary" type="button" data-route-target="documents">Open documents</button>';
+    const bundledDemo = canStartBundledDemo
+      ? '<details class="panel"><summary>Try the bundled demo</summary><p>Run a separate example with 25 synthetic deal documents.</p><button class="button button-secondary" type="button" data-run-source="demo">Run demo analysis</button></details>'
+      : "";
     const uploaded = state.run?.source === "uploaded";
     const sourceNames = uploaded ? (state.run.source_documents || []).map((item) =>
       `<li>${escapeHtml(item.filename)}</li>`).join("") : "";
@@ -442,14 +447,13 @@
             ${progress("Hybrid evidence retrieval", true, "Evidence retained with provenance")}
             ${progress("Financial diligence", Boolean(state.run.financial), uploaded ? "Available reported revenue and EBITDA checked" : state.run.financial ? "Calculations complete" : "Unavailable")}
             ${progress("Specialist investigation", state.run.finding_count > 0, `${state.run.finding_count} findings`) }
-            ${progress("Human review", !state.run.review_required, state.run.review_required ? `${state.run.review_reasons.length} reasons require attention` : "Complete")}
+            ${progress("Human review", !state.run.review_required, state.run.review_required ? "Open the review queue" : "Complete")}
           </div>${sourceNames ? `<details><summary>Files used in this run</summary><ul>${sourceNames}</ul></details>` : ""}
           ${[...(state.run.errors || []), ...(state.run.warnings || [])].map((item) => `<p class="muted">${escapeHtml(item)}</p>`).join("")}</section>`
-      : empty("◎", "Ready for analysis", "Use your workspace uploads or run the bundled 25-document demonstration.");
+      : empty("◎", hasUploads ? "Ready for analysis" : "No analysis yet",
+          hasUploads ? "Run diligence using the documents already in this workspace." : "Add documents to start an uploaded analysis.");
     pageContent.innerHTML = `<div class="page-heading"><div><h2>Diligence workflow</h2><p>Traceable processing from evidence to human-reviewed report.</p></div>
-      <div class="actions">${hasUploads
-        ? '<button class="button button-primary" type="button" data-run-source="uploaded">Run analysis on uploads</button>'
-        : '<button class="button button-secondary" type="button" data-run-source="demo">Run demo analysis</button><button class="button button-primary" type="button" data-route-target="documents">Open documents</button>'}</div></div>${body}`;
+      ${action}</div>${body}${bundledDemo}`;
     document.querySelector("[data-route-target]")?.addEventListener("click", () => route("documents"));
     pageContent.querySelectorAll("[data-run-source]").forEach((button) => button.addEventListener("click", startRun));
   }
