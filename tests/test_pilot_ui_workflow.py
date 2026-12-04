@@ -156,7 +156,10 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
         client = TestClient(runtime.app)
         login = client.post(
             "/pilot/auth/login",
-            json={"email": "upload-demo@example.com", "password": "upload demo password long enough"},
+            json={
+                "email": "upload-demo@example.com",
+                "password": "upload demo password long enough",
+            },
         )
         headers = _headers(str(login.json()["access_token"]))
         deal = {
@@ -170,36 +173,45 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
         }
         deal_id = client.post("/pilot/deals", headers=headers, json=deal).json()["deal_id"]
         other_id = client.post(
-            "/pilot/deals", headers=headers, json={**deal, "name": "Unrelated deal",
-                                                  "target_name": "Other Instruments"},
+            "/pilot/deals",
+            headers=headers,
+            json={**deal, "name": "Unrelated deal", "target_name": "Other Instruments"},
         ).json()["deal_id"]
         upload_headers = {
-            **headers, "Content-Type": "text/plain", "X-Upload-Batch": "batch-uploaded",
+            **headers,
+            "Content-Type": "text/plain",
+            "X-Upload-Batch": "batch-uploaded",
         }
 
         def upload(workspace: str, name: str, content: bytes) -> str:
             result = client.post(
                 f"/pilot/deals/{workspace}/documents",
-                headers={**upload_headers, "X-Filename": name}, content=content,
+                headers={**upload_headers, "X-Filename": name},
+                content=content,
             )
             assert result.status_code == 201, result.text
             assert result.json()["status"] == "indexed"
             return str(result.json()["document_id"])
 
-        upload(other_id, "audited_financial_statements_FY2025.txt",
-               b"Audited financial statements\nEBITDA | FY2025 GBP 999 million")
+        upload(
+            other_id,
+            "audited_financial_statements_FY2025.txt",
+            b"Audited financial statements\nEBITDA | FY2025 GBP 999 million",
+        )
         run_path = f"/pilot/deals/{deal_id}/runs"
         empty = client.post(f"{run_path}?source=uploaded", headers=headers)
         assert empty.status_code == 409
         assert "Upload at least one" in empty.json()["detail"]
 
         financial_id = upload(
-            deal_id, "audited_financial_statements_FY2025.txt",
+            deal_id,
+            "audited_financial_statements_FY2025.txt",
             b"Audited financial statements\nRevenue | FY2025 GBP 80 million\n"
             b"EBITDA | FY2025 GBP 7.5 million",
         )
         legal_id = upload(
-            deal_id, "spruce_customer_contract.txt",
+            deal_id,
+            "spruce_customer_contract.txt",
             b"Customer agreement - Spruce Shops\n"
             b"Section 7 Change of control. Spruce Shops consent is required before a change of control.",
         )
@@ -216,17 +228,23 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
         assert run["financial"]["adjusted_net_debt"] is None
         assert any(
             "Spruce Shops" in evidence["source_text"] and evidence["document_id"] == legal_id
-            for finding in run["findings"] for evidence in finding["evidence"]
+            for finding in run["findings"]
+            for evidence in finding["evidence"]
         )
         status_path = f"{run_path}/{run['run_id']}"
         assert client.get(f"{status_path}/report", headers=headers).status_code == 409
         reviewed = client.post(
-            f"{status_path}/review", headers=headers,
+            f"{status_path}/review",
+            headers=headers,
             json={
                 "rationale": "Review of the uploaded test case.",
                 "decisions": [
-                    {"subject_type": "finding", "subject_id": item["finding_id"],
-                     "action": "approve_finding", "rationale": "Verified the test source."}
+                    {
+                        "subject_type": "finding",
+                        "subject_id": item["finding_id"],
+                        "action": "approve_finding",
+                        "rationale": "Verified the test source.",
+                    }
                     for item in run["findings"]
                 ],
             },

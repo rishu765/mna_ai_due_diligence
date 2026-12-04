@@ -52,7 +52,9 @@ class PilotRunService:
     """Run fixture or uploaded evidence through the same deal-scoped workflow."""
 
     def __init__(
-        self, database: PilotDatabase, application: WorkflowApplication,
+        self,
+        database: PilotDatabase,
+        application: WorkflowApplication,
         documents: PilotDocumentProcessingService | None = None,
     ) -> None:
         self._database = database
@@ -102,18 +104,26 @@ class PilotRunService:
         engagement = DiligenceEngagement(
             run_id,
             EntityReference(f"{deal_id}-target", deal.target_name),
-            None if deal.buyer_name is None else EntityReference(f"{deal_id}-buyer", deal.buyer_name),
+            None
+            if deal.buyer_name is None
+            else EntityReference(f"{deal_id}-buyer", deal.buyer_name),
             TransactionContext(DealType(deal.transaction_type), deal.name),
-            DiligenceScope(tuple(DiligenceWorkstream(value) for value in deal.workstreams)
-                           or (DiligenceWorkstream.FINANCIAL, DiligenceWorkstream.COMMERCIAL,
-                               DiligenceWorkstream.LEGAL_CONTRACTUAL,
-                               DiligenceWorkstream.OPERATIONAL)),
+            DiligenceScope(
+                tuple(DiligenceWorkstream(value) for value in deal.workstreams)
+                or (
+                    DiligenceWorkstream.FINANCIAL,
+                    DiligenceWorkstream.COMMERCIAL,
+                    DiligenceWorkstream.LEGAL_CONTRACTUAL,
+                    DiligenceWorkstream.OPERATIONAL,
+                )
+            ),
             deal.as_of_date,
             deal.reporting_currency,
         )
         state = self._application.start(
             WorkflowRequest(run_id, engagement, None, ReviewPolicy.ALWAYS),
-            thread_id=run_id, uploaded_corpus=corpus,
+            thread_id=run_id,
+            uploaded_corpus=corpus,
         )
         self._save_started_run(state, deal_id=deal_id, actor_id=actor_id)
         return state
@@ -275,9 +285,9 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
     workflow_request = state.get("request")
     return {
         "run_id": run_id,
-        "source": None if workflow_request is None else (
-            "uploaded" if workflow_request.manifest_path is None else "demo"
-        ),
+        "source": None
+        if workflow_request is None
+        else ("uploaded" if workflow_request.manifest_path is None else "demo"),
         "source_documents": [
             {"document_id": item.document_id, "filename": item.filename}
             for item in state.get("documents", ())
@@ -475,7 +485,8 @@ def _financial_calculation_trace(
             "formula": "reported EBITDA + accepted increases - accepted decreases",
             "lines": ebitda_lines,
             "result": _decimal_string(financial.ebitda_bridge.final_adjusted_ebitda),
-            "reconciles": None if financial.ebitda_bridge.final_adjusted_ebitda is None
+            "reconciles": None
+            if financial.ebitda_bridge.final_adjusted_ebitda is None
             else _line_total(financial.ebitda_bridge.lines)
             == financial.ebitda_bridge.final_adjusted_ebitda,
             "rejected_adjustment_ids": [
@@ -507,9 +518,9 @@ def _financial_calculation_trace(
             "formula": "debt + debt-like items - unrestricted cash - accepted cash-like items",
             "lines": net_debt_lines,
             "result": _decimal_string(financial.net_debt.adjusted_net_debt),
-            "reconciles": None if financial.net_debt.adjusted_net_debt is None
-            else _line_total(financial.net_debt.lines)
-            == financial.net_debt.adjusted_net_debt,
+            "reconciles": None
+            if financial.net_debt.adjusted_net_debt is None
+            else _line_total(financial.net_debt.lines) == financial.net_debt.adjusted_net_debt,
             "warnings": [item.message for item in financial.net_debt.warnings],
         },
     }

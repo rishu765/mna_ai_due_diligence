@@ -115,12 +115,15 @@ def extract_claims(
             specs.append(
                 ("single_source_supplier", ClaimValueKind.BOOLEAN, True, None, supplier_scope)
             )
-        if "change of control" in lowered and any(
-            word in lowered for word in ("consent", "terminate", "termination")
-        ) and (
-            use_demo_rules or not re.search(
-                r"(?:no consent|without requiring consent|does not require|consent is not required)",
-                lowered,
+        if (
+            "change of control" in lowered
+            and any(word in lowered for word in ("consent", "terminate", "termination"))
+            and (
+                use_demo_rules
+                or not re.search(
+                    r"(?:no consent|without requiring consent|does not require|consent is not required)",
+                    lowered,
+                )
             )
         ):
             specs.append(
@@ -186,8 +189,9 @@ def extract_claims(
                     kind,
                     value,
                     unit,
-                    _document_subject(document, subject) if use_demo_rules else
-                    _uploaded_subject(document, topic, subject),
+                    _document_subject(document, subject)
+                    if use_demo_rules
+                    else _uploaded_subject(document, topic, subject),
                 )
             )
     return tuple(claims)
@@ -307,7 +311,15 @@ def _expiry_date(text: str) -> date | None:
 
 
 def _uploaded_subject(document: VdrDocument | None, topic: str, fallback: str) -> str:
-    if topic in {"contract_expiry", "change_of_control_consent", "termination_for_convenience",
-                 "assignment_restriction"} and document is not None:
+    if (
+        topic
+        in {
+            "contract_expiry",
+            "change_of_control_consent",
+            "termination_for_convenience",
+            "assignment_restriction",
+        }
+        and document is not None
+    ):
         return _logical_key(document.filename)
     return "Largest customer" if fallback == "Customer A" else fallback

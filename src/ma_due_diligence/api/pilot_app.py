@@ -276,9 +276,13 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         except (AuthorizationError, KeyError) as error:
             raise HTTPException(status_code=404, detail="workspace not found") from error
         if deal.transaction_type != "equity_research":
-            raise HTTPException(status_code=409, detail="equity research requires an equity workspace")
+            raise HTTPException(
+                status_code=409, detail="equity research requires an equity workspace"
+            )
         if payload.currency != deal.reporting_currency:
-            raise HTTPException(status_code=422, detail="scenario currency must match workspace currency")
+            raise HTTPException(
+                status_code=422, detail="scenario currency must match workspace currency"
+            )
         return equity_scenario(EquityScenarioInputs(**payload.model_dump()))
 
     @app.get("/pilot/deals/{deal_id}/equity-research/export.md")
@@ -308,7 +312,9 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         return PlainTextResponse(
             brief_markdown(brief),
             media_type="text/markdown",
-            headers={"Content-Disposition": 'attachment; filename="equity-evidence-working-paper.md"'},
+            headers={
+                "Content-Disposition": 'attachment; filename="equity-evidence-working-paper.md"'
+            },
         )
 
     @app.get("/pilot/deals/{deal_id}", response_model=PilotDealResponse)

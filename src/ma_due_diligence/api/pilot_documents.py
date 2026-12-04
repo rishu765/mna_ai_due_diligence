@@ -225,16 +225,21 @@ class PilotDocumentProcessingService:
         """Read this deal's eligible originals and retain stable upload IDs in evidence."""
         records = self.list_documents(deal_id)
         eligible = tuple(
-            item for item in records
+            item
+            for item in records
             if item.status in {StoredDocumentStatus.INDEXED, StoredDocumentStatus.PARTIAL}
         )
         if not eligible:
             raise ValueError("Upload at least one readable document before starting analysis.")
         sources: dict[Path, StoredDocumentRecord] = {}
         issues = [
-            IngestionIssue(IngestionIssueCode.PARSE_FAILED, item.original_filename,
-                           f"{item.original_filename} was excluded because it is not indexed.")
-            for item in records if item not in eligible
+            IngestionIssue(
+                IngestionIssueCode.PARSE_FAILED,
+                item.original_filename,
+                f"{item.original_filename} was excluded because it is not indexed.",
+            )
+            for item in records
+            if item not in eligible
         ]
         with TemporaryDirectory(prefix="madd-analysis-") as directory:
             for index, item in enumerate(eligible):
@@ -258,23 +263,35 @@ class PilotDocumentProcessingService:
                     source_reference=record.original_filename,
                     retrieved_at=record.created_at,
                 )
-                documents.append(replace(
-                    ingested,
-                    document=document,
-                    classification=replace(ingested.classification, document_id=document.document_id),
-                    parsed=replace(ingested.parsed, document=document),
-                    chunks=tuple(
-                        replace(chunk, document_id=document.document_id,
-                                source_path=document.source_reference)
-                        for chunk in ingested.chunks
-                    ),
-                ))
+                documents.append(
+                    replace(
+                        ingested,
+                        document=document,
+                        classification=replace(
+                            ingested.classification, document_id=document.document_id
+                        ),
+                        parsed=replace(ingested.parsed, document=document),
+                        chunks=tuple(
+                            replace(
+                                chunk,
+                                document_id=document.document_id,
+                                source_path=document.source_reference,
+                            )
+                            for chunk in ingested.chunks
+                        ),
+                    )
+                )
             for issue in corpus.issues:
                 filename = Path(issue.source_path).name
-                issues.append(replace(
-                    issue, source_path=filename,
-                    message=_safe_processing_message(issue.message, Path(issue.source_path), filename),
-                ))
+                issues.append(
+                    replace(
+                        issue,
+                        source_path=filename,
+                        message=_safe_processing_message(
+                            issue.message, Path(issue.source_path), filename
+                        ),
+                    )
+                )
         return VdrCorpus(run_id, tuple(documents), issues=tuple(issues))
 
     def batch_payload(self, deal_id: str, batch_id: str) -> dict[str, object]:

@@ -110,7 +110,9 @@ class SpecialistCoordinator:
                 evidence_by_agent[analyzer.agent_id.value] = ()
                 warning_by_agent[analyzer.agent_id.value] = ()
 
-        claims = extract_claims(tuple(all_results.values()), documents, use_demo_rules=use_demo_rules)
+        claims = extract_claims(
+            tuple(all_results.values()), documents, use_demo_rules=use_demo_rules
+        )
         investigation = self._investigator.compare(claims, engagement.engagement_id)
         claims = mark_claim_statuses(claims, investigation)
 
@@ -136,7 +138,11 @@ class SpecialistCoordinator:
         ) + conflict_findings(engagement.engagement_id, claims, investigation)
         consolidated = self._consolidator.consolidate(raw_findings)
         # The demo knows its named counterparties. Uploaded evidence can concern unrelated parties.
-        compound = create_compound_customer_risk(engagement.engagement_id, consolidated) if use_demo_rules else None
+        compound = (
+            create_compound_customer_risk(engagement.engagement_id, consolidated)
+            if use_demo_rules
+            else None
+        )
         relationships = build_relationships(consolidated, compound)
         findings = consolidated if compound is None else (*consolidated, compound)
         missing = _deduplicate_missing(
