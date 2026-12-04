@@ -417,8 +417,21 @@
     finally { button.disabled = false; }
   }
 
-  function renderAnalysis() {
+  async function renderAnalysis() {
     setHeading(`Deals / ${state.deal.name}`, "Analysis");
+    const dealId = state.deal.deal_id;
+    pageContent.innerHTML = loading("Loading analysis and document status…");
+    let documents;
+    try {
+      documents = await api(`/pilot/deals/${dealId}/documents`);
+    } catch (failure) {
+      if (state.deal?.deal_id === dealId && document.querySelector('[data-route="analysis"].is-active')) {
+        pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+      }
+      return;
+    }
+    if (state.deal?.deal_id !== dealId || !document.querySelector('[data-route="analysis"].is-active')) return;
+    const hasUploads = documents.some((item) => ["indexed", "partial"].includes(item.status));
     const uploaded = state.run?.source === "uploaded";
     const sourceNames = uploaded ? (state.run.source_documents || []).map((item) =>
       `<li>${escapeHtml(item.filename)}</li>`).join("") : "";
@@ -434,7 +447,10 @@
           ${[...(state.run.errors || []), ...(state.run.warnings || [])].map((item) => `<p class="muted">${escapeHtml(item)}</p>`).join("")}</section>`
       : empty("◎", "Ready for analysis", "Use your workspace uploads or run the bundled 25-document demonstration.");
     pageContent.innerHTML = `<div class="page-heading"><div><h2>Diligence workflow</h2><p>Traceable processing from evidence to human-reviewed report.</p></div>
-      <div class="actions"><button class="button button-secondary" type="button" data-run-source="demo">Run demo analysis</button><button class="button button-primary" type="button" data-run-source="uploaded">Run analysis on uploads</button></div></div>${body}`;
+      <div class="actions">${hasUploads
+        ? '<button class="button button-primary" type="button" data-run-source="uploaded">Run analysis on uploads</button>'
+        : '<button class="button button-secondary" type="button" data-run-source="demo">Run demo analysis</button><button class="button button-primary" type="button" data-route-target="documents">Open documents</button>'}</div></div>${body}`;
+    document.querySelector("[data-route-target]")?.addEventListener("click", () => route("documents"));
     pageContent.querySelectorAll("[data-run-source]").forEach((button) => button.addEventListener("click", startRun));
   }
 
@@ -534,15 +550,16 @@
       if (!topics.has(conflict.topic)) topics.set(conflict.topic, []);
       topics.get(conflict.topic).push(conflict);
     }
-    const customer = topics.get("customer_concentration_present");
-    const supplier = topics.get("supplier_diversified");
-    if (topics.size !== 2 || !customer || !supplier || !run.findings.length) return null;
+    if (topics.size > 2 || !run.findings.length) return null;
+    const titles = {
+      customer_concentration_present: "Customer concentration evidence",
+      supplier_diversified: "Supplier evidence",
+    };
     const evidence = new Map(run.findings.flatMap((finding) =>
       finding.evidence.map((item) => [item.chunk_id, item.source_text])));
-    const groups = [
-      { title: "Customer concentration evidence", conflicts: customer },
-      { title: "Supplier evidence", conflicts: supplier },
-    ];
+    const groups = Array.from(topics, ([topic, conflicts]) => ({
+      title: titles[topic] ?? `${pretty(topic)} evidence`, conflicts,
+    }));
     for (const group of groups) {
       const sides = new Map();
       const pending = [...group.conflicts];
@@ -564,64 +581,77 @@
       }));
       if (group.options.flat().some((item) => !item.text)) return null;
     }
-    return groups;
+    const financialAndCommercial = run.findings.filter((item) => ["financial", "commercial"].includes(item.workstream));
+    const other = run.findings.filter((item) => !financialAndCommercial.includes(item));
+    const findingGroups = groups.length === 2
+      ? [{ title: "Findings", findings: run.findings }]
+      : groups.length === 1
+        ? [
+          { title: "Financial and commercial findings", findings: financialAndCommercial },
+          { title: "Legal and operational findings", findings: other },
+        ]
+        : [
+          { title: "Financial and commercial findings", findings: financialAndCommercial },
+          { title: "Legal findings", findings: other.filter((item) => item.workstream === "legal_contractual") },
+          { title: "Operational and other findings", findings: other.filter((item) => item.workstream !== "legal_contractual") },
+        ];
+    return [...findingGroups, ...groups];
   }
 
-  function groupedReviewForm(findings, groups) {
+  function groupedReviewForm(groups) {
     const rationale = '<label>Reason<textarea class="review-rationale" rows="2" maxlength="500" required></textarea></label>';
-    const conflictCards = groups.map((group, index) => `
+    const cards = groups.map((group, index) => `
       <article class="review-decision" data-review-group="${index}">
-        <h3>${index + 2}. ${escapeHtml(group.title)}</h3>
-        <p>Choose one set of source passages. Your choice applies to the ${group.conflicts.length === 1 ? "source conflict" : `${group.conflicts.length} related source conflicts`}.</p>
-        ${group.options.map((option, side) => `<strong>Evidence set ${side === 0 ? "A" : "B"}</strong><ul>${[...new Set(option.map((item) => item.text))].map((excerpt) => `<li>${escapeHtml(excerpt)}</li>`).join("")}</ul>`).join("")}
-        <label>Preferred evidence<select class="review-source" required><option value="">Choose which evidence set to use</option><option value="0">Evidence set A</option><option value="1">Evidence set B</option></select></label>
+        <h3>${index + 1}. ${escapeHtml(group.title)}</h3>
+        ${group.findings ? `
+          ${group.findings.length
+            ? `<details><summary>See all ${group.findings.length} findings in this batch</summary><ul>${group.findings.map((finding) => `<li><strong>${escapeHtml(finding.title)}</strong> ${escapeHtml(finding.description ?? "")}</li>`).join("")}</ul></details>`
+            : "<p>No findings were raised in this group.</p>"}
+          <label>Decision<select class="review-action" required><option value="">Choose a decision</option><option value="approve_finding">${group.findings.length ? "Approve findings as a batch" : "Acknowledge this group"}</option>${group.findings.length ? '<option value="request_more_evidence">Request more evidence for this batch</option>' : ""}</select></label>`
+          : `<p>Choose one set of source passages for the ${group.conflicts.length === 1 ? "source conflict" : `${group.conflicts.length} related source conflicts`}.</p>
+          ${group.options.map((option, side) => `<strong>Evidence set ${side === 0 ? "A" : "B"}</strong><ul>${[...new Set(option.map((item) => item.text))].map((excerpt) => `<li>${escapeHtml(excerpt)}</li>`).join("")}</ul>`).join("")}
+          <label>Preferred evidence<select class="review-source" required><option value="">Choose which evidence set to use</option><option value="0">Evidence set A</option><option value="1">Evidence set B</option></select></label>`}
         ${rationale}
       </article>`).join("");
     return `<section class="panel"><h3>Three review decisions</h3>
-      <p class="muted">Review the findings as a batch, then resolve the two sets of source conflicts. Use individual review for exceptions or to request more evidence on a specific finding.</p>
-      <button class="button button-secondary" id="review-individually" type="button">Review items individually</button>
+      <p class="muted">Each decision applies to the batch or evidence shown in its section.</p>
       <form id="grouped-review-form" class="review-decision-list">
-        <article class="review-decision" data-review-group="findings">
-          <h3>1. Findings</h3>
-          <details><summary>See all ${findings.length} findings in this batch</summary><ul>${findings.map((finding) => `<li><strong>${escapeHtml(finding.title)}</strong> ${escapeHtml(finding.description ?? "")}</li>`).join("")}</ul></details>
-          <label>Decision<select class="review-action" required><option value="">Choose a decision</option><option value="approve_finding">Approve findings as a batch</option><option value="request_more_evidence">Request more evidence for the batch</option></select></label>
-          ${rationale}
-        </article>
-        ${conflictCards}
+        ${cards}
         <button class="button button-primary" type="submit">Record the three decisions</button>
-      </form></section>`;
+      </form>
+      <details><summary>Individual exceptions</summary><p>Open the detailed form to override a single finding or conflict.</p><button class="button button-secondary" id="review-individually" type="button">Open detailed review</button></details></section>`;
   }
 
   function completeGroupedReview(event, groups) {
     event.preventDefault();
     const form = event.currentTarget;
-    const findingsCard = form.querySelector('[data-review-group="findings"]');
-    const action = findingsCard.querySelector(".review-action").value;
-    const findingReason = findingsCard.querySelector(".review-rationale").value.trim();
-    const reasons = [findingReason];
-    const decisions = state.run.findings.map((finding) => ({
-      subject_type: "finding", subject_id: finding.finding_id, action, rationale: findingReason,
-    }));
+    const decisions = [];
+    const reasons = [];
     for (const [index, group] of groups.entries()) {
       const card = form.querySelector(`[data-review-group="${index}"]`);
-      const selected = card.querySelector(".review-source").value;
       const reason = card.querySelector(".review-rationale").value.trim();
-      if (selected === "" || !reason) {
-        toast("Choose the source evidence and enter a reason for both conflict groups.", true);
+      const action = card.querySelector("select").value;
+      if (!action || !reason) {
+        toast("Choose a decision and enter a reason for each of the three sections.", true);
         return;
       }
-      reasons.push(reason);
-      for (const item of group.options[Number(selected)]) {
-        decisions.push({ subject_type: "conflict", subject_id: item.id,
-          action: "resolve_conflict", preferred_source_id: item.source, rationale: reason });
+      reasons.push(`${group.title}: ${reason}`);
+      if (group.findings) {
+        for (const item of group.findings) {
+          decisions.push({subject_type: "finding", subject_id: item.finding_id, action, rationale: reason});
+        }
+      } else {
+        for (const item of group.options[Number(action)]) {
+          decisions.push({
+            subject_type: "conflict", subject_id: item.id, action: "resolve_conflict",
+            preferred_source_id: item.source, rationale: reason,
+          });
+        }
       }
-    }
-    if (!findingReason || !action) {
-      toast("Choose a decision and enter a reason for the findings batch.", true);
-      return;
     }
     return submitReview(form.querySelector('button[type="submit"]'), reasons.join("\n\n"), decisions);
   }
+
   async function renderReview(detailed = false) {
     setHeading(`Deals / ${state.deal.name}`, "Review queue");
     if (!state.run) {
@@ -663,11 +693,12 @@
       .filter((conflict) => state.run.review_conflict_ids.includes(conflict.conflict_id))
       .map((conflict) => `<article class="review-decision" data-conflict-id="${escapeHtml(conflict.conflict_id)}"><div class="review-decision-heading"><div><span class="severity">Conflict</span><h3>${escapeHtml(conflict.topic)}</h3></div><small>${escapeHtml(conflict.conflict_id)} · ${conflict.observation_fact_ids.length} source claims</small></div><div class="review-fields"><label>Preferred source<select class="review-source" required><option value="">Choose the controlling source</option>${conflict.observation_fact_ids.map((sourceId) => `<option value="${escapeHtml(sourceId)}">${escapeHtml(sourceId)}</option>`).join("")}</select></label></div><label>Resolution rationale<textarea class="review-rationale" rows="2" maxlength="2000" placeholder="Explain why this source should control final presentation." required></textarea></label></article>`).join("");
     const history = reviewHistory(state.reviewHistory.events);
-    const groups = required && !detailed && state.run.source !== "uploaded" ? groupedReview(state.run) : null;
-    if (groups) {
+    const groups = required ? groupedReview(state.run) : null;
+    if (groups && !detailed) {
       pageContent.innerHTML = `
         <div class="page-heading"><div><h2>Human review gate</h2><p>Review findings and choose which evidence controls the report.</p></div>${status(state.run.status)}</div>
-        ${groupedReviewForm(state.run.findings, groups)}
+        <details class="panel"><summary>Why review was requested</summary><ul>${state.run.review_reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("")}</ul></details>
+        ${groupedReviewForm(groups)}
         <section class="panel"><h3>Decision history</h3>${history}</section>`;
       document.querySelector("#grouped-review-form").addEventListener("submit", (event) => completeGroupedReview(event, groups));
       document.querySelector("#review-individually").addEventListener("click", () => renderReview(true));
@@ -675,6 +706,7 @@
     }
     pageContent.innerHTML = `
       <div class="page-heading"><div><h2>Human review gate</h2><p>Material ambiguity must be explicitly dispositioned before report release.</p></div>${status(state.run.status)}</div>
+      ${groups ? '<button class="button button-secondary" id="review-as-groups" type="button">Back to three decisions</button>' : ""}
       <section class="panel">
         ${required ? `<div class="warning-box">${state.run.review_reasons.length} policy reasons require attention. Every released finding also needs one explicit disposition.</div>` : `<div class="warning-box">Review has been recorded in the immutable decision history.</div>`}
         <div class="review-list">${state.run.review_reasons.map((reason) => `<div class="review-row"><span>${escapeHtml(reason)}</span><span class="status">${required ? "Required" : "Reviewed trigger"}</span></div>`).join("") || '<p class="muted">No review triggers were recorded.</p>'}</div>
@@ -687,6 +719,7 @@
     }));
     document.querySelectorAll(".ai-draft-request").forEach((button) => button.addEventListener("click", generateAiDraft));
     document.querySelector("#complete-review")?.addEventListener("click", completeReview);
+    document.querySelector("#review-as-groups")?.addEventListener("click", () => renderReview());
     bindRouteButtons();
   }
 
