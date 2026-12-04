@@ -21,11 +21,11 @@ logic or imply production readiness.
 
 ## Analyze uploaded evidence
 
-In **Documents**, choose **Upload and run analysis** and select the extracted PDF, XLSX, CSV, text,
-Markdown, or HTML files. The app validates and indexes the files, then starts the four workstreams
-using readable documents from that workspace. If a file fails, the app shows the issue before
-starting. On **Analysis**, **Run analysis on uploads** uses the readable files already stored.
-That screen also lists the filenames included in each uploaded run.
+In **Documents**, choose **Upload documents** and select the extracted PDF, XLSX, CSV, text,
+Markdown, or HTML files. Check which files were indexed and resolve any upload issues.
+Then open **Analysis** and click **Run analysis** to start the four workstreams on the workspace's
+readable documents. The screen lists the filenames used and links to the review queue or report
+when the latest run covers the current files.
 
 Uploaded finance compares evidence-backed revenue and reported EBITDA where the period, currency,
 and units can be established. Adjusted EBITDA, normalized working capital, adjusted net debt, and

@@ -2,6 +2,7 @@
   "use strict";
 
   const state = { token: null, user: null, deals: [], deal: null, documents: [], methodology: null, aiPolicy: null, run: null, reviewHistory: null, report: null, equityBrief: null };
+  const uploadingDeals = new Set();
   const loginView = document.querySelector("#login-view");
   const application = document.querySelector("#application");
   const pageContent = document.querySelector("#page-content");
@@ -218,13 +219,17 @@
     setHeading(`${state.deal.transaction_type === "equity_research" ? "Equity" : "Deals"} / ${state.deal.name}`, "Documents");
     const dealId = state.deal.deal_id;
     pageContent.innerHTML = loading("Loading the encrypted document inventory…");
+    let documents;
     try {
-      state.documents = await api(`/pilot/deals/${dealId}/documents`);
+      documents = await api(`/pilot/deals/${dealId}/documents`);
     } catch (failure) {
-      pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+      if (state.deal?.deal_id === dealId && document.querySelector('[data-route="documents"].is-active')) {
+        pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+      }
       return;
     }
-    if (!state.deal || state.deal.deal_id !== dealId) return;
+    if (state.deal?.deal_id !== dealId || !document.querySelector('[data-route="documents"].is-active')) return;
+    state.documents = documents;
     const indexed = state.documents.filter((item) => item.status === "indexed").length;
     const exceptions = state.documents.filter((item) => ["partial", "failed"].includes(item.status)).length;
     const isEquity = state.deal.transaction_type === "equity_research";
@@ -232,12 +237,14 @@
       ? `<div class="document-list">${state.documents.map(documentRow).join("")}</div>`
       : empty("▤", "No pilot documents uploaded", "Upload supported PDF, XLSX, CSV, TXT, Markdown, or HTML files. Each file is validated, screened, encrypted, parsed, and retained with a visible status.");
     pageContent.innerHTML = `
-      <div class="page-heading"><div><h2>${isEquity ? "Public document library" : "Virtual data room"}</h2><p>${isEquity ? "Encrypted document inventory and processing status." : "Select your files. Analysis starts after the batch is indexed."}</p></div><div><button class="button button-primary" id="choose-documents" type="button">${isEquity ? "Upload documents" : "Upload and run analysis"}</button><input id="document-upload" type="file" multiple hidden accept=".pdf,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" /></div></div>
+      <div class="page-heading"><div><h2>${isEquity ? "Public document library" : "Virtual data room"}</h2><p>${isEquity ? "Encrypted document inventory and processing status." : "Add files here and check their status before opening Analysis."}</p></div><div><button class="button button-primary" id="choose-documents" type="button">Upload documents</button><input id="document-upload" type="file" multiple hidden accept=".pdf,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" /></div></div>
       <div class="stats">${stat("Uploaded", state.documents.length)}${stat("Indexed", indexed)}${stat("Exceptions", exceptions)}${stat("Maximum file", "50 MB")}</div>
       <p id="upload-progress" class="muted" aria-live="polite"></p>
       ${rows}`;
     const input = document.querySelector("#document-upload");
-    document.querySelector("#choose-documents").addEventListener("click", () => input.click());
+    const choose = document.querySelector("#choose-documents");
+    choose.disabled = uploadingDeals.has(dealId);
+    choose.addEventListener("click", () => input.click());
     input.addEventListener("change", uploadDocuments);
   }
 
@@ -246,10 +253,12 @@
     const files = Array.from(input.files || []);
     if (!files.length) return;
     const dealId = state.deal.deal_id;
+    if (uploadingDeals.has(dealId)) return;
     const token = state.token;
-    const runAfterUpload = state.deal.transaction_type !== "equity_research";
+    const isEquity = state.deal.transaction_type === "equity_research";
     const batchId = `batch-${crypto.randomUUID()}`;
     const progress = document.querySelector("#upload-progress");
+    uploadingDeals.add(dealId);
     document.querySelector("#choose-documents").disabled = true;
     let accepted = 0;
     const failures = [];
@@ -279,19 +288,22 @@
         failures.push(`${file.name}: ${failure.message}`);
       }
     }
-    if (state.deal?.deal_id !== dealId || state.token !== token || !progress.isConnected) return;
+    uploadingDeals.delete(dealId);
+    if (state.deal?.deal_id !== dealId || state.token !== token) return;
     state.equityBrief = null;
     toast(`${accepted} of ${files.length} documents indexed${failures.length ? `; ${failures.length} need attention` : ""}.`, Boolean(failures.length));
-    if (runAfterUpload && accepted && !failures.length) {
-      await runAnalysis("uploaded", dealId);
-      if (progress.isConnected) await renderDocuments();
+    if (document.querySelector('[data-route="analysis"].is-active')) {
+      await renderAnalysis();
       return;
     }
+    if (!document.querySelector('[data-route="documents"].is-active')) return;
     await renderDocuments();
-    if (failures.length) {
-      const message = runAfterUpload ? "Review these upload issues, or open Analysis to run on the readable files. " : "";
-      const element = document.querySelector("#upload-progress");
-      if (element) element.textContent = message + failures.join(" · ");
+    const summary = document.querySelector("#upload-progress");
+    if (summary && state.deal?.deal_id === dealId) {
+      const nextStep = !isEquity && accepted ? " Open Analysis when you’re ready to run diligence." : "";
+      summary.textContent = failures.length
+        ? failures.join(" · ") + nextStep
+        : `${accepted} files ready.${nextStep}`;
     }
   }
 
@@ -426,18 +438,31 @@
       return;
     }
     if (state.deal?.deal_id !== dealId || !document.querySelector('[data-route="analysis"].is-active')) return;
-    const hasUploads = documents.some((item) => ["indexed", "partial"].includes(item.status));
+    const readyUploads = documents.filter((item) => ["indexed", "partial"].includes(item.status));
+    const hasUploads = readyUploads.length > 0;
+    const uploaded = state.run?.source === "uploaded";
+    const analyzedDocuments = uploaded ? (state.run.source_documents || []) : [];
+    const analyzedIds = new Set(analyzedDocuments.map((item) => item.document_id));
+    const currentRun = uploaded && analyzedIds.size === readyUploads.length
+      && readyUploads.every((item) => analyzedIds.has(item.document_id));
     const demoWorkspace = documents.length === 0 && state.run?.source === "demo";
-    const canStartBundledDemo = documents.length === 0 && !state.run;
-    const action = hasUploads
-      ? '<button class="button button-primary" type="button" data-run-source="uploaded">Run analysis on uploads</button>'
-      : demoWorkspace
-        ? '<button class="button button-primary" type="button" data-run-source="demo">Run demo analysis</button>'
-        : '<button class="button button-primary" type="button" data-route-target="documents">Open documents</button>';
+    const uploading = uploadingDeals.has(dealId);
+    const canStartBundledDemo = !uploading && documents.length === 0 && !state.run;
+    let action = '<button class="button button-primary" type="button" data-route-target="documents">Open documents</button>';
+    if (uploading) {
+      action = '<button class="button button-primary" type="button" disabled>Uploading documents…</button>';
+    } else if (currentRun && state.run.review_required) {
+      action = '<button class="button button-primary" type="button" data-route-target="review">Open review queue</button>';
+    } else if (currentRun && state.run.report_available) {
+      action = '<button class="button button-primary" type="button" data-route-target="report">Open report</button>';
+    } else if (hasUploads) {
+      action = '<button class="button button-primary" type="button" data-run-source="uploaded">Run analysis</button>';
+    } else if (demoWorkspace) {
+      action = '<button class="button button-primary" type="button" data-run-source="demo">Run demo analysis</button>';
+    }
     const bundledDemo = canStartBundledDemo
       ? '<details class="panel"><summary>Try the bundled demo</summary><p>Run a separate example with 25 synthetic deal documents.</p><button class="button button-secondary" type="button" data-run-source="demo">Run demo analysis</button></details>'
       : "";
-    const uploaded = state.run?.source === "uploaded";
     const sourceNames = uploaded ? (state.run.source_documents || []).map((item) =>
       `<li>${escapeHtml(item.filename)}</li>`).join("") : "";
     const body = state.run
@@ -454,7 +479,7 @@
           hasUploads ? "Run diligence using the documents already in this workspace." : "Add documents to start an uploaded analysis.");
     pageContent.innerHTML = `<div class="page-heading"><div><h2>Diligence workflow</h2><p>Traceable processing from evidence to human-reviewed report.</p></div>
       ${action}</div>${body}${bundledDemo}`;
-    document.querySelector("[data-route-target]")?.addEventListener("click", () => route("documents"));
+    pageContent.querySelector("[data-route-target]")?.addEventListener("click", (event) => route(event.currentTarget.dataset.routeTarget));
     pageContent.querySelectorAll("[data-run-source]").forEach((button) => button.addEventListener("click", startRun));
   }
 
