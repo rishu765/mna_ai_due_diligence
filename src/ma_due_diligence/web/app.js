@@ -227,33 +227,44 @@
     if (!state.deal || state.deal.deal_id !== dealId) return;
     const indexed = state.documents.filter((item) => item.status === "indexed").length;
     const exceptions = state.documents.filter((item) => ["partial", "failed"].includes(item.status)).length;
+    const isEquity = state.deal.transaction_type === "equity_research";
+    const canAnalyze = state.documents.some((item) => ["indexed", "partial"].includes(item.status));
     const rows = state.documents.length
       ? `<div class="document-list">${state.documents.map(documentRow).join("")}</div>`
       : empty("▤", "No pilot documents uploaded", "Upload supported PDF, XLSX, CSV, TXT, Markdown, or HTML files. Each file is validated, screened, encrypted, parsed, and retained with a visible status.");
     pageContent.innerHTML = `
-      <div class="page-heading"><div><h2>${state.deal.transaction_type === "equity_research" ? "Public document library" : "Virtual data room"}</h2><p>Encrypted document inventory, processing status, and recoverable exceptions.</p></div><label class="button button-primary upload-button">Upload documents<input id="document-upload" type="file" multiple hidden accept=".pdf,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" /></label></div>
+      <div class="page-heading"><div><h2>${isEquity ? "Public document library" : "Virtual data room"}</h2><p>Encrypted document inventory, processing status, and recoverable exceptions.</p></div><div class="actions"><button class="button button-secondary" type="button" data-upload-input="document-upload">Upload documents</button><input id="document-upload" type="file" multiple hidden accept=".pdf,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" />${isEquity ? "" : '<button class="button button-primary" type="button" data-upload-input="upload-and-run">Upload and run analysis</button><input id="upload-and-run" type="file" multiple hidden accept=".pdf,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" />'}</div></div>
       <div class="stats">${stat("Uploaded", state.documents.length)}${stat("Indexed", indexed)}${stat("Exceptions", exceptions)}${stat("Maximum file", "50 MB")}</div>
-      <p id="upload-progress" class="muted">Files are processed independently; one failure does not discard the batch.</p>
+      <p id="upload-progress" class="muted">Files are processed independently. Uploaded analysis uses readable documents from this workspace.</p>
+      ${!isEquity && canAnalyze ? '<button class="button button-secondary" type="button" data-run-source="uploaded">Run analysis on existing uploads</button>' : ""}
       ${rows}`;
-    document.querySelector("#document-upload").addEventListener("change", uploadDocuments);
+    pageContent.querySelectorAll("[data-upload-input]").forEach((button) => {
+      const input = document.getElementById(button.dataset.uploadInput);
+      button.addEventListener("click", () => input.click());
+      input.addEventListener("change", uploadDocuments);
+    });
+    document.querySelector("[data-run-source]")?.addEventListener("click", startRun);
   }
 
   async function uploadDocuments(event) {
     const input = event.currentTarget;
     const files = Array.from(input.files || []);
     if (!files.length) return;
+    const dealId = state.deal.deal_id;
+    const token = state.token;
+    const runAfterUpload = input.id === "upload-and-run";
     const batchId = `batch-${crypto.randomUUID()}`;
     const progress = document.querySelector("#upload-progress");
-    input.disabled = true;
+    pageContent.querySelectorAll("[data-upload-input], [data-run-source]").forEach((control) => { control.disabled = true; });
     let accepted = 0;
     const failures = [];
     for (const [index, file] of files.entries()) {
       progress.textContent = `Processing ${index + 1} of ${files.length}: ${file.name}`;
       try {
-        const response = await fetch(`/pilot/deals/${state.deal.deal_id}/documents`, {
+        const response = await fetch(`/pilot/deals/${dealId}/documents`, {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${state.token}`,
+            Authorization: `Bearer ${token}`,
             "Content-Type": file.type || "application/octet-stream",
             "X-Filename": encodeURIComponent(file.name),
             "X-Upload-Batch": batchId,
@@ -265,18 +276,27 @@
           const detail = typeof body.detail === "object" ? body.detail.message : body.detail;
           throw new Error(detail || "Upload failed.");
         }
+        if (!["indexed", "partial"].includes(body.status)) {
+          throw new Error("The file was stored but no readable evidence was indexed.");
+        }
         accepted += 1;
       } catch (failure) {
         failures.push(`${file.name}: ${failure.message}`);
       }
     }
+    if (state.deal?.deal_id !== dealId || state.token !== token || !progress.isConnected) return;
     state.equityBrief = null;
-    input.disabled = false;
-    input.value = "";
-    toast(`${accepted} of ${files.length} documents processed${failures.length ? `; ${failures.length} rejected` : ""}.`, Boolean(failures.length));
+    toast(`${accepted} of ${files.length} documents indexed${failures.length ? `; ${failures.length} need attention` : ""}.`, Boolean(failures.length));
+    if (runAfterUpload && accepted && !failures.length) {
+      await runAnalysis("uploaded", dealId);
+      if (progress.isConnected) await renderDocuments();
+      return;
+    }
     await renderDocuments();
     if (failures.length) {
-      document.querySelector("#upload-progress").textContent = failures.join(" · ");
+      const message = runAfterUpload ? "Analysis is paused so you can review these upload issues. " : "";
+      const element = document.querySelector("#upload-progress");
+      if (element) element.textContent = message + failures.join(" · ");
     }
   }
 
@@ -399,33 +419,55 @@
 
   function renderAnalysis() {
     setHeading(`Deals / ${state.deal.name}`, "Analysis");
+    const uploaded = state.run?.source === "uploaded";
+    const sourceNames = uploaded ? (state.run.source_documents || []).map((item) =>
+      `<li>${escapeHtml(item.filename)}</li>`).join("") : "";
     const body = state.run
-      ? `<section class="panel"><div class="page-heading"><div><h2>Run ${escapeHtml(state.run.run_id.slice(-8))}</h2><p>Evidence retrieval, deterministic finance, four specialists, and review routing.</p></div>${status(state.run.status)}</div>
+      ? `<section class="panel"><div class="page-heading"><div><h2>Run ${escapeHtml(state.run.run_id.slice(-8))}</h2><p>${uploaded ? "Uploaded documents" : "Bundled synthetic data room"}</p></div>${status(state.run.status)}</div>
           <div class="review-list">
             ${progress("VDR ingestion", true, `${state.run.document_count} documents`)}
             ${progress("Hybrid evidence retrieval", true, "Evidence retained with provenance")}
-            ${progress("Financial diligence", Boolean(state.run.financial), state.run.financial ? "Calculations complete" : "Unavailable")}
+            ${progress("Financial diligence", Boolean(state.run.financial), uploaded ? "Available reported revenue and EBITDA checked" : state.run.financial ? "Calculations complete" : "Unavailable")}
             ${progress("Specialist investigation", state.run.finding_count > 0, `${state.run.finding_count} findings`) }
             ${progress("Human review", !state.run.review_required, state.run.review_required ? `${state.run.review_reasons.length} reasons require attention` : "Complete")}
-          </div></section>`
-      : empty("◎", "Ready for a controlled demonstration", "Run the verified 25-document synthetic data room through the complete V1 workflow. This does not upload or expose company data.", "Run demo analysis", "start-run");
-    pageContent.innerHTML = `<div class="page-heading"><div><h2>Diligence workflow</h2><p>Traceable processing from evidence to human-reviewed report.</p></div></div>${body}`;
-    document.querySelector("[data-action='start-run']")?.addEventListener("click", startRun);
+          </div>${sourceNames ? `<details><summary>Files used in this run</summary><ul>${sourceNames}</ul></details>` : ""}
+          ${[...(state.run.errors || []), ...(state.run.warnings || [])].map((item) => `<p class="muted">${escapeHtml(item)}</p>`).join("")}</section>`
+      : empty("◎", "Ready for analysis", "Use your workspace uploads or run the bundled 25-document demonstration.");
+    pageContent.innerHTML = `<div class="page-heading"><div><h2>Diligence workflow</h2><p>Traceable processing from evidence to human-reviewed report.</p></div>
+      <div class="actions"><button class="button button-secondary" type="button" data-run-source="demo">Run demo analysis</button><button class="button button-primary" type="button" data-run-source="uploaded">Run analysis on uploads</button></div></div>${body}`;
+    pageContent.querySelectorAll("[data-run-source]").forEach((button) => button.addEventListener("click", startRun));
   }
 
   async function startRun(event) {
     const button = event.currentTarget;
-    button.disabled = true;
-    button.textContent = "Running analysis…";
-    pageContent.insertAdjacentHTML("beforeend", loading("Processing the synthetic VDR through all four workstreams…"));
+    const controls = [...pageContent.querySelectorAll("[data-run-source]")];
+    controls.forEach((control) => { control.disabled = true; });
     try {
-      state.run = await api(`/pilot/deals/${state.deal.deal_id}/runs`, { method: "POST" });
+      await runAnalysis(button.dataset.runSource, state.deal.deal_id);
+    } finally {
+      controls.forEach((control) => { control.disabled = false; });
+    }
+  }
+
+  async function runAnalysis(source, dealId) {
+    const token = state.token;
+    const pending = document.createElement("div");
+    pending.innerHTML = loading(source === "uploaded"
+      ? "Analyzing files from this workspace…" : "Analyzing the bundled synthetic data room…");
+    pageContent.append(pending);
+    try {
+      const run = await api(`/pilot/deals/${dealId}/runs?source=${source}`, { method: "POST" });
+      if (state.deal?.deal_id !== dealId || state.token !== token) return;
+      state.run = run;
       state.reviewHistory = null;
-      toast("Analysis paused at the human-review checkpoint.");
+      state.report = null;
+      toast(run.review_required ? "Analysis is ready for human review." :
+        run.status === "failed" ? "The analysis could not finish." : "Analysis finished.", run.status === "failed");
       route("analysis");
     } catch (failure) {
       toast(failure.message, true);
-      route("analysis");
+    } finally {
+      pending.remove();
     }
   }
 
@@ -621,7 +663,7 @@
       .filter((conflict) => state.run.review_conflict_ids.includes(conflict.conflict_id))
       .map((conflict) => `<article class="review-decision" data-conflict-id="${escapeHtml(conflict.conflict_id)}"><div class="review-decision-heading"><div><span class="severity">Conflict</span><h3>${escapeHtml(conflict.topic)}</h3></div><small>${escapeHtml(conflict.conflict_id)} · ${conflict.observation_fact_ids.length} source claims</small></div><div class="review-fields"><label>Preferred source<select class="review-source" required><option value="">Choose the controlling source</option>${conflict.observation_fact_ids.map((sourceId) => `<option value="${escapeHtml(sourceId)}">${escapeHtml(sourceId)}</option>`).join("")}</select></label></div><label>Resolution rationale<textarea class="review-rationale" rows="2" maxlength="2000" placeholder="Explain why this source should control final presentation." required></textarea></label></article>`).join("");
     const history = reviewHistory(state.reviewHistory.events);
-    const groups = required && !detailed ? groupedReview(state.run) : null;
+    const groups = required && !detailed && state.run.source !== "uploaded" ? groupedReview(state.run) : null;
     if (groups) {
       pageContent.innerHTML = `
         <div class="page-heading"><div><h2>Human review gate</h2><p>Review findings and choose which evidence controls the report.</p></div>${status(state.run.status)}</div>
@@ -677,6 +719,10 @@
   async function completeReview(event) {
     const button = event.currentTarget;
     const rationale = document.querySelector("#review-overall-rationale").value.trim();
+    if (!rationale) {
+      toast("Enter the overall review comment.", true);
+      return;
+    }
     const decisions = [];
     for (const card of document.querySelectorAll("[data-finding-id]")) {
       const action = card.querySelector(".review-action").value;

@@ -16,6 +16,10 @@ from ma_due_diligence.specialists.models import (
 
 _PERCENT = re.compile(r"(?:largest|top)\s+customer[^\n]{0,45}?(\d+(?:\.\d+)?)\s*%", re.I)
 _SUPPLIER_PERCENT = re.compile(r"orion[^\n]{0,55}?(\d+(?:\.\d+)?)\s*%", re.I)
+_SUPPLIER_ROW = re.compile(
+    r"^Headers: Supplier \| Share of [^\n]+\n(?P<supplier>[^|\n]+?)\s*\|\s*(?P<share>\d+(?:\.\d+)?)\s*%$",
+    re.I | re.M,
+)
 _GROWTH = re.compile(r"(forecast|actual)[^\n]{0,35}?growth[^\n]{0,20}?(\d+(?:\.\d+)?)\s*%", re.I)
 _EXPIRY = re.compile(
     r"(?:expires?|expiration)[^\n]{0,30}?(\d{1,2})\s+([A-Za-z]+)\s+(20\d{2})", re.I
@@ -39,6 +43,8 @@ _MONTHS = {
 def extract_claims(
     results: tuple[DiligenceEvidenceResult, ...],
     documents: tuple[VdrDocument, ...],
+    *,
+    use_demo_rules: bool = True,
 ) -> tuple[InvestigationClaim, ...]:
     document_map = {item.document_id: item for item in documents}
     claims: list[InvestigationClaim] = []
@@ -82,32 +88,40 @@ def extract_claims(
                     "Customer A",
                 )
             )
-        supplier_match = _SUPPLIER_PERCENT.search(text)
+        supplier_match = (_SUPPLIER_PERCENT if use_demo_rules else _SUPPLIER_ROW).search(text)
         if supplier_match:
+            supplier = "Orion Metals" if use_demo_rules else supplier_match["supplier"].strip()
+            share = supplier_match.group(1) if use_demo_rules else supplier_match["share"]
             specs.extend(
                 (
                     (
                         "supplier_concentration_percent",
                         ClaimValueKind.NUMBER,
-                        Decimal(supplier_match.group(1)),
+                        Decimal(share),
                         "%",
-                        "Orion Metals",
+                        supplier,
                     ),
-                    ("supplier_diversified", ClaimValueKind.BOOLEAN, False, None, "Orion Metals"),
+                    ("supplier_diversified", ClaimValueKind.BOOLEAN, False, None, supplier),
                 )
             )
+        supplier_scope = "Orion Metals" if use_demo_rules else "Supplier base"
         if "supplier diversification" in lowered and any(
             word in lowered for word in ("complete", "completed")
         ):
             specs.append(
-                ("supplier_diversified", ClaimValueKind.BOOLEAN, True, None, "Orion Metals")
+                ("supplier_diversified", ClaimValueKind.BOOLEAN, True, None, supplier_scope)
             )
         if "sole-source" in lowered or "single-source" in lowered:
             specs.append(
-                ("single_source_supplier", ClaimValueKind.BOOLEAN, True, None, "Orion Metals")
+                ("single_source_supplier", ClaimValueKind.BOOLEAN, True, None, supplier_scope)
             )
         if "change of control" in lowered and any(
             word in lowered for word in ("consent", "terminate", "termination")
+        ) and (
+            use_demo_rules or not re.search(
+                r"(?:no consent|without requiring consent|does not require|consent is not required)",
+                lowered,
+            )
         ):
             specs.append(
                 ("change_of_control_consent", ClaimValueKind.BOOLEAN, True, None, "Customer A")
@@ -122,14 +136,13 @@ def extract_claims(
             specs.append(
                 ("assignment_restriction", ClaimValueKind.BOOLEAN, True, None, "Customer A")
             )
-        expiry = _EXPIRY.search(text)
-        if expiry:
-            month = _MONTHS[expiry.group(2).casefold()]
+        expiry = _expiry_date(text)
+        if expiry is not None:
             specs.append(
                 (
                     "contract_expiry",
                     ClaimValueKind.DATE,
-                    date(int(expiry.group(3)), month, int(expiry.group(1))),
+                    expiry,
                     None,
                     "Customer A",
                 )
@@ -173,7 +186,8 @@ def extract_claims(
                     kind,
                     value,
                     unit,
-                    _document_subject(document, subject),
+                    _document_subject(document, subject) if use_demo_rules else
+                    _uploaded_subject(document, topic, subject),
                 )
             )
     return tuple(claims)
@@ -276,4 +290,24 @@ def _document_subject(document: VdrDocument | None, fallback: str) -> str:
 
 def _effective_date(text: str) -> date | None:
     match = re.search(r"effective(?:\s+date)?[: ]+(\d{4})-(\d{2})-(\d{2})", text, re.I)
-    return None if match is None else date(*map(int, match.groups()))
+    try:
+        return None if match is None else date(*map(int, match.groups()))
+    except ValueError:
+        return None
+
+
+def _expiry_date(text: str) -> date | None:
+    match = _EXPIRY.search(text)
+    if match is None or (month := _MONTHS.get(match.group(2).casefold())) is None:
+        return None
+    try:
+        return date(int(match.group(3)), month, int(match.group(1)))
+    except ValueError:
+        return None
+
+
+def _uploaded_subject(document: VdrDocument | None, topic: str, fallback: str) -> str:
+    if topic in {"contract_expiry", "change_of_control_consent", "termination_for_convenience",
+                 "assignment_restriction"} and document is not None:
+        return _logical_key(document.filename)
+    return "Largest customer" if fallback == "Customer A" else fallback

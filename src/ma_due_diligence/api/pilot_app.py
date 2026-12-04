@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
@@ -154,7 +154,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def pilot_interface() -> FileResponse:
-        return FileResponse(web_root / "index.html")
+        return FileResponse(web_root / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.post("/pilot/auth/login", response_model=PilotLoginResponse)
     def login(payload: PilotLoginRequest, request: Request) -> dict[str, object]:
@@ -480,6 +480,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
     def start_run(
         deal_id: str,
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
+        source: Literal["demo", "uploaded"] = "demo",
     ) -> dict[str, object]:
         runs = _runs_or_503(context)
         try:
@@ -487,7 +488,8 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             deal = context.database.get_deal(deal_id)
             if deal is not None and deal.transaction_type == "equity_research":
                 raise HTTPException(status_code=409, detail="use the equity research workflow")
-            state = runs.start_demo_run(deal_id=deal_id, actor_id=authenticated.user_id)
+            start = runs.start_uploaded_run if source == "uploaded" else runs.start_demo_run
+            state = start(deal_id=deal_id, actor_id=authenticated.user_id)
         except AuthorizationError as error:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="deal not found"
@@ -496,6 +498,8 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="deal not found"
             ) from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         return run_payload(state["request"].run_id, state)
 
     @app.post(

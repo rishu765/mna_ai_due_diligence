@@ -13,15 +13,25 @@ logic or imply production readiness.
 2. View only the deal workspaces the account is authorized to access.
 3. Create a deal when signed in as the pilot administrator.
 4. Open its overview, document, analysis, finding, financial, review, and report views.
-5. Run the verified 25-document synthetic VDR through the complete V1 workflow.
+5. Run the bundled 25-document demo or analyze readable files uploaded to this workspace.
 6. Inspect evidence-linked findings, retained conflicts, missing information, and deterministic
    financial outputs.
 7. Complete the explicit human-review gate when authorized as a reviewer or administrator.
 8. Read the final evidence-linked report after the workflow releases it.
 
-The UI deliberately labels the analysis as a synthetic demonstration. At Step 6, real document
-upload remained disabled pending the Step 7 validation, scanning, OCR, table, batch-status, and
-failure-recovery behavior.
+## Analyze uploaded evidence
+
+In **Documents**, choose **Upload and run analysis** and select the extracted PDF, XLSX, CSV, text,
+Markdown, or HTML files. The app validates and indexes the files, then starts the four workstreams
+using readable documents from that workspace. If a file fails, the app shows the issue before
+starting. **Run analysis on existing uploads** starts a run with the readable files already stored.
+The **Analysis** screen lists the filenames included in each uploaded run.
+
+Uploaded finance compares evidence-backed revenue and reported EBITDA where the period, currency,
+and units can be established. Adjusted EBITDA, normalized working capital, adjusted net debt, and
+calculated customer concentration remain unknown until their schedules can be mapped and reviewed.
+This mode uses generic counterparty searches and requires human review before report release.
+**Run demo analysis** remains available separately and uses the bundled synthetic corpus.
 
 ## Runtime
 
@@ -58,9 +68,9 @@ The browser uses authenticated, deal-scoped endpoints to list and create deals, 
 run, submit review decisions, and retrieve the report. The server independently enforces every
 permission; hiding a UI action is not treated as authorization.
 
-The Step 6 run adapter intentionally feeds the existing synthetic fixture into V1 while binding the
-engagement to the selected deal. The workflow pauses at its real LangGraph review checkpoint and
-persists a run summary so the server can restore and resume it after restart.
+Run requests accept `source=uploaded` or `source=demo`. Uploaded analysis reads only documents
+belonging to the selected deal and retains their upload IDs in evidence. The workflow persists
+encrypted checkpoints so the server can restore and resume the run after restart.
 
 ## Security and data handling
 

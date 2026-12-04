@@ -8,7 +8,7 @@ import zipfile
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Final
 from urllib.parse import unquote
 from uuid import uuid4
@@ -21,7 +21,12 @@ from ma_due_diligence.persistence import (
     StoredDocumentStatus,
 )
 from ma_due_diligence.vdr import IngestionRequest, VdrIngestionPipeline
-from ma_due_diligence.vdr.models import ElementKind
+from ma_due_diligence.vdr.models import (
+    ElementKind,
+    IngestionIssue,
+    IngestionIssueCode,
+    VdrCorpus,
+)
 from ma_due_diligence.vdr.parsing import VdrDocumentParser
 
 _SUPPORTED: Final = {
@@ -215,6 +220,62 @@ class PilotDocumentProcessingService:
 
     def list_documents(self, deal_id: str) -> tuple[StoredDocumentRecord, ...]:
         return self._database.list_documents(deal_id)
+
+    def load_analysis_corpus(self, *, deal_id: str, run_id: str) -> VdrCorpus:
+        """Read this deal's eligible originals and retain stable upload IDs in evidence."""
+        records = self.list_documents(deal_id)
+        eligible = tuple(
+            item for item in records
+            if item.status in {StoredDocumentStatus.INDEXED, StoredDocumentStatus.PARTIAL}
+        )
+        if not eligible:
+            raise ValueError("Upload at least one readable document before starting analysis.")
+        sources: dict[Path, StoredDocumentRecord] = {}
+        issues = [
+            IngestionIssue(IngestionIssueCode.PARSE_FAILED, item.original_filename,
+                           f"{item.original_filename} was excluded because it is not indexed.")
+            for item in records if item not in eligible
+        ]
+        with TemporaryDirectory(prefix="madd-analysis-") as directory:
+            for index, item in enumerate(eligible):
+                filename = Path(item.original_filename).name
+                path = Path(directory).resolve() / str(index) / filename
+                try:
+                    path.parent.mkdir()
+                    path.write_bytes(
+                        self._documents.read_document(deal_id=deal_id, document_id=item.document_id)
+                    )
+                except (OSError, ValueError) as error:
+                    raise ValueError(f"Could not read the stored upload {filename}.") from error
+                sources[path] = item
+            corpus = self._ingestion.ingest(IngestionRequest(run_id, files=tuple(sources)))
+            documents = []
+            for ingested in corpus.documents:
+                record = sources[Path(ingested.document.source_reference)]
+                document = replace(
+                    ingested.document,
+                    document_id=record.document_id,
+                    source_reference=record.original_filename,
+                    retrieved_at=record.created_at,
+                )
+                documents.append(replace(
+                    ingested,
+                    document=document,
+                    classification=replace(ingested.classification, document_id=document.document_id),
+                    parsed=replace(ingested.parsed, document=document),
+                    chunks=tuple(
+                        replace(chunk, document_id=document.document_id,
+                                source_path=document.source_reference)
+                        for chunk in ingested.chunks
+                    ),
+                ))
+            for issue in corpus.issues:
+                filename = Path(issue.source_path).name
+                issues.append(replace(
+                    issue, source_path=filename,
+                    message=_safe_processing_message(issue.message, Path(issue.source_path), filename),
+                ))
+        return VdrCorpus(run_id, tuple(documents), issues=tuple(issues))
 
     def batch_payload(self, deal_id: str, batch_id: str) -> dict[str, object]:
         _validate_batch_id(batch_id)

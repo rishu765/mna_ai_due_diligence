@@ -51,7 +51,7 @@ class PilotApplicationRuntime:
             self.data_directory / "checkpoints.sqlite3",
             checkpoint_key,
         )
-        self.runs = PilotRunService(self.database, self.workflow.application)
+        self.runs = PilotRunService(self.database, self.workflow.application, self.documents)
         self.ai = controlled_ai_from_environment(self.database)
         self.app: FastAPI = create_pilot_app(
             PilotApiContext(

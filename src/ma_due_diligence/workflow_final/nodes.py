@@ -18,6 +18,7 @@ from ma_due_diligence.retrieval.models import RetrievalFilters
 from ma_due_diligence.retrieval.service import HybridDiligenceRetriever
 from ma_due_diligence.vdr.ingestion import manifest_from_json
 from ma_due_diligence.vdr.models import IngestionRequest
+from ma_due_diligence.workflow_final.financial import run_uploaded_financial_diligence
 from ma_due_diligence.workflow_final.models import (
     DiligenceWorkflowResult,
     FailureCode,
@@ -44,12 +45,21 @@ class WorkflowNodes:
     def validate_engagement(self, state: WorkflowState) -> WorkflowState:
         started = perf_counter()
         request = state["request"]
-        if not request.manifest_path.is_file():
+        manifest_path = request.manifest_path
+        corpus = state.get("corpus")
+        invalid = (
+            corpus is None or corpus.engagement_id != request.run_id
+            if manifest_path is None
+            else not manifest_path.is_file()
+        )
+        if invalid:
             return self._fail(
                 state,
                 FailureCode.INVALID_INPUT,
                 "validate_engagement",
-                f"Manifest does not exist: {request.manifest_path}",
+                "Uploaded corpus is missing or belongs to another run."
+                if manifest_path is None
+                else f"Manifest does not exist: {manifest_path}",
                 started,
             )
         return self._update(
@@ -64,10 +74,13 @@ class WorkflowNodes:
         request = state["request"]
         attempt = state.get("retry_counts", {}).get("ingestion", 0) + 1
         try:
-            manifest = manifest_from_json(request.manifest_path, request.run_id)
-            corpus = self.services.ingestion.ingest(
-                IngestionRequest(request.run_id, manifest=manifest)
-            )
+            if request.manifest_path is None:
+                corpus = state["corpus"]
+            else:
+                manifest = manifest_from_json(request.manifest_path, request.run_id)
+                corpus = self.services.ingestion.ingest(
+                    IngestionRequest(request.run_id, manifest=manifest)
+                )
             if not corpus.documents:
                 return self._fail(
                     state,
@@ -145,8 +158,14 @@ class WorkflowNodes:
 
     def run_financial_diligence(self, state: WorkflowState) -> WorkflowState:
         started = perf_counter()
+        request = state["request"]
+        uploaded = request.manifest_path is None
         try:
-            financial = self.services.financial_runner(state["request"].run_id)
+            financial = (
+                run_uploaded_financial_diligence(request.engagement, state["corpus"])
+                if uploaded
+                else self.services.financial_runner(request.run_id)
+            )
         except (ArithmeticError, ValueError) as error:
             return self._fail(
                 state,
@@ -162,7 +181,9 @@ class WorkflowNodes:
                 "run_financial_diligence",
                 WorkflowStatus.ANALYZING,
                 started,
-                "Deterministic M3 financial analysis completed.",
+                "Checked uploaded evidence for comparable revenue and reported EBITDA."
+                if uploaded
+                else "Deterministic M3 financial analysis completed.",
             ),
         )
 
@@ -176,6 +197,7 @@ class WorkflowNodes:
                 engagement=state["request"].engagement,
                 documents=state["documents"],
                 financial_findings=state["financial"].findings,
+                use_demo_rules=state["request"].manifest_path is not None,
             )
         except Exception as error:  # coordinator is an isolation boundary
             return self._fail(
@@ -308,6 +330,16 @@ class WorkflowNodes:
                 str(error),
                 started,
                 attempt,
+            )
+        if request.manifest_path is None:
+            report = replace(
+                report,
+                limitations=(
+                    "Analysis uses the uploaded data room and may be incomplete.",
+                    "Uploaded finance compares supported revenue and reported EBITDA. Metrics "
+                    "requiring reviewed schedules or adjustments are shown as unknown.",
+                    *report.limitations[1:],
+                ),
             )
         return self._update(
             report=report,

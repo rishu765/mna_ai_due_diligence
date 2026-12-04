@@ -9,7 +9,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from ma_due_diligence.domain import HumanReviewAction, ReviewActionType
+from ma_due_diligence.domain import (
+    DealType,
+    DiligenceEngagement,
+    DiligenceScope,
+    DiligenceWorkstream,
+    EntityReference,
+    HumanReviewAction,
+    ReviewActionType,
+    TransactionContext,
+)
 from ma_due_diligence.financial.methodology import default_financial_methodology
 from ma_due_diligence.financial.models import CalculationLine
 from ma_due_diligence.persistence import (
@@ -31,17 +40,24 @@ from ma_due_diligence.workflow_final import (
 )
 from ma_due_diligence.workflow_final.models import (
     FinancialDiligenceSnapshot,
+    ReviewPolicy,
     WorkflowState,
     WorkflowStatus,
 )
 
+from .pilot_documents import PilotDocumentProcessingService
+
 
 class PilotRunService:
-    """Run the existing V1 fixture workflow behind a deal-scoped pilot boundary."""
+    """Run fixture or uploaded evidence through the same deal-scoped workflow."""
 
-    def __init__(self, database: PilotDatabase, application: WorkflowApplication) -> None:
+    def __init__(
+        self, database: PilotDatabase, application: WorkflowApplication,
+        documents: PilotDocumentProcessingService | None = None,
+    ) -> None:
         self._database = database
         self._application = application
+        self._documents = documents
         self._fixture_directories: dict[str, TemporaryDirectory[str]] = {}
 
     def start_demo_run(self, *, deal_id: str, actor_id: str) -> WorkflowState:
@@ -70,20 +86,53 @@ class PilotRunService:
             WorkflowRequest(run_id, engagement, manifest),
             thread_id=run_id,
         )
+        self._save_started_run(state, deal_id=deal_id, actor_id=actor_id)
+        return state
+
+    def start_uploaded_run(self, *, deal_id: str, actor_id: str) -> WorkflowState:
+        deal = self._database.get_deal(deal_id)
+        if deal is None:
+            raise KeyError(f"deal not found: {deal_id}")
+        if self._documents is None:
+            raise ValueError("Uploaded document analysis is unavailable.")
+        run_id = f"run-{uuid4().hex}"
+        corpus = self._documents.load_analysis_corpus(deal_id=deal_id, run_id=run_id)
+        if not corpus.chunks:
+            raise ValueError("No usable evidence was found in the uploaded documents.")
+        engagement = DiligenceEngagement(
+            run_id,
+            EntityReference(f"{deal_id}-target", deal.target_name),
+            None if deal.buyer_name is None else EntityReference(f"{deal_id}-buyer", deal.buyer_name),
+            TransactionContext(DealType(deal.transaction_type), deal.name),
+            DiligenceScope(tuple(DiligenceWorkstream(value) for value in deal.workstreams)
+                           or (DiligenceWorkstream.FINANCIAL, DiligenceWorkstream.COMMERCIAL,
+                               DiligenceWorkstream.LEGAL_CONTRACTUAL,
+                               DiligenceWorkstream.OPERATIONAL)),
+            deal.as_of_date,
+            deal.reporting_currency,
+        )
+        state = self._application.start(
+            WorkflowRequest(run_id, engagement, None, ReviewPolicy.ALWAYS),
+            thread_id=run_id, uploaded_corpus=corpus,
+        )
+        self._save_started_run(state, deal_id=deal_id, actor_id=actor_id)
+        return state
+
+    def _save_started_run(self, state: WorkflowState, *, deal_id: str, actor_id: str) -> None:
+        request = state["request"]
         timestamp = datetime.now(UTC)
         self._database.save_run(
             PilotRunRecord(
-                run_id=run_id,
+                run_id=request.run_id,
                 deal_id=deal_id,
                 status=state["status"].value,
-                review_policy="when_needed",
+                review_policy=request.review_policy.value,
                 state=_state_summary(state),
                 created_by=actor_id,
                 created_at=timestamp,
                 updated_at=timestamp,
             )
         )
-        return state
 
     def state(self, *, deal_id: str, run_id: str) -> WorkflowState:
         if self._database.get_run(deal_id, run_id) is None:
@@ -223,8 +272,16 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
             "calculation_trace": _financial_calculation_trace(financial),
         }
     request = state.get("review_request")
+    workflow_request = state.get("request")
     return {
         "run_id": run_id,
+        "source": None if workflow_request is None else (
+            "uploaded" if workflow_request.manifest_path is None else "demo"
+        ),
+        "source_documents": [
+            {"document_id": item.document_id, "filename": item.filename}
+            for item in state.get("documents", ())
+        ],
         "status": state.get("status", WorkflowStatus.CREATED).value,
         "document_count": len(state.get("documents", ())),
         "finding_count": len(findings),
@@ -268,6 +325,7 @@ def _state_summary(state: WorkflowState) -> dict[str, object]:
     request = state.get("review_request")
     coordinator = state.get("specialist_result")
     return {
+        "source": "uploaded" if state["request"].manifest_path is None else "demo",
         "document_count": len(state.get("documents", ())),
         "finding_count": len(state.get("final_findings", ()))
         or len(coordinator.findings if coordinator is not None else ()),
@@ -417,7 +475,8 @@ def _financial_calculation_trace(
             "formula": "reported EBITDA + accepted increases - accepted decreases",
             "lines": ebitda_lines,
             "result": _decimal_string(financial.ebitda_bridge.final_adjusted_ebitda),
-            "reconciles": _line_total(financial.ebitda_bridge.lines)
+            "reconciles": None if financial.ebitda_bridge.final_adjusted_ebitda is None
+            else _line_total(financial.ebitda_bridge.lines)
             == financial.ebitda_bridge.final_adjusted_ebitda,
             "rejected_adjustment_ids": [
                 item.adjustment_id for item in financial.ebitda_bridge.rejected_adjustments
@@ -448,7 +507,8 @@ def _financial_calculation_trace(
             "formula": "debt + debt-like items - unrestricted cash - accepted cash-like items",
             "lines": net_debt_lines,
             "result": _decimal_string(financial.net_debt.adjusted_net_debt),
-            "reconciles": _line_total(financial.net_debt.lines)
+            "reconciles": None if financial.net_debt.adjusted_net_debt is None
+            else _line_total(financial.net_debt.lines)
             == financial.net_debt.adjusted_net_debt,
             "warnings": [item.message for item in financial.net_debt.warnings],
         },
