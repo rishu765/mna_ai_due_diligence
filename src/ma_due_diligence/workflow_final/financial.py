@@ -22,6 +22,7 @@ from ma_due_diligence.financial.models import (
     CalculationWarning,
     CalculationWarningCode,
     CustomerConcentrationResult,
+    CustomerRevenue,
     FinancialMetric,
     FinancialObservation,
     FinancialUnit,
@@ -37,6 +38,12 @@ from ma_due_diligence.financial.reconciliation import FinancialReconciliationSer
 from ma_due_diligence.retrieval.models import evidence_from_chunk
 from ma_due_diligence.vdr.models import DiligenceChunk, VdrCorpus
 from ma_due_diligence.workflow_final.models import FinancialDiligenceSnapshot
+from ma_due_diligence.workflow_final.uploaded_finance import (
+    adjustment_inputs,
+    customer_inputs,
+    net_debt_inputs,
+    working_capital_inputs,
+)
 
 _FINANCIAL_SOURCES = {
     DocumentType.FINANCIAL_STATEMENTS,
@@ -108,7 +115,7 @@ def run_fixture_financial_diligence(engagement_id: str) -> FinancialDiligenceSna
 def run_uploaded_financial_diligence(
     engagement: DiligenceEngagement, corpus: VdrCorpus
 ) -> FinancialDiligenceSnapshot:
-    """Compare supported actuals and leave unreviewed adjustments and schedules unknown."""
+    """Calculate from comparable actuals and supported, evidence-backed schedules."""
     observations = tuple(
         item
         for chunk in corpus.chunks
@@ -155,20 +162,26 @@ def run_uploaded_financial_diligence(
             "deterministic",
         )
     reported = normalize_unit(reported, FinancialUnit.MILLION)
-    bridge = build_ebitda_bridge(reported, ())
-    bridge = replace(
-        bridge,
-        final_adjusted_ebitda=None,
-        total_adjustment=None,
-        uplift_percent=None,
-        warnings=(
-            *bridge.warnings,
-            CalculationWarning(
-                CalculationWarningCode.MISSING_INPUT,
-                "Diligence adjustments have not been assessed against a reviewed schedule.",
-            ),
-        ),
+    adjustments = (
+        adjustment_inputs(corpus, currency, reported.period) if reported.value is not None else ()
     )
+    bridge = build_ebitda_bridge(reported, AdjustmentAssessmentService().assess(adjustments))
+    if not adjustments or len(bridge.accepted_adjustments) != sum(
+        item.analyst_decision.value == "accept" for item in adjustments
+    ):
+        bridge = replace(
+            bridge,
+            final_adjusted_ebitda=None,
+            total_adjustment=None,
+            uplift_percent=None,
+            warnings=(
+                *bridge.warnings,
+                CalculationWarning(
+                    CalculationWarningCode.MISSING_INPUT,
+                    "Diligence adjustments have not been assessed against a reviewed schedule.",
+                ),
+            ),
+        )
     concentration = CustomerConcentrationResult(
         as_of,
         None,
@@ -184,11 +197,38 @@ def run_uploaded_financial_diligence(
             ),
         ),
     )
-    working_capital = analyze_nwc_trend(())
+    revenue_observation = next(
+        (
+            item
+            for item in revenue.observations
+            if item.observation_id == revenue.preferred_observation_id
+        ),
+        None,
+    )
+    customers: tuple[CustomerRevenue, ...] = ()
+    if (
+        revenue_observation is not None
+        and revenue_observation.currency == currency
+        and revenue.status
+        not in {ReconciliationStatus.CONFLICTING, ReconciliationStatus.CURRENCY_MISMATCH}
+    ):
+        revenue_millions = normalize_unit(revenue_observation, FinancialUnit.MILLION).value
+        if revenue_millions is not None and revenue_millions > 0:
+            customers = customer_inputs(
+                corpus, currency, revenue_observation.period, revenue_millions
+            )
+    if customers:
+        concentration = customer_concentration(customers)
+    working_capital = analyze_nwc_trend(
+        working_capital_inputs(corpus, currency, engagement.as_of_date)
+    )
     peg = replace(
         calculate_nwc_peg(working_capital, NwcPegMethod.TRAILING_AVERAGE), currency=currency
     )
-    net_debt = replace(calculate_adjusted_net_debt(()), currency=currency)
+    net_debt = replace(
+        calculate_adjusted_net_debt(net_debt_inputs(corpus, currency, engagement.as_of_date)),
+        currency=currency,
+    )
     findings = FinancialFindingService().generate(
         engagement_id=engagement.engagement_id, reconciliations=(revenue, ebitda)
     )
@@ -200,6 +240,7 @@ def run_uploaded_financial_diligence(
         peg,
         net_debt,
         findings,
+        customers,
     )
 
 

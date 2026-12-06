@@ -181,7 +181,7 @@ class WorkflowNodes:
                 "run_financial_diligence",
                 WorkflowStatus.ANALYZING,
                 started,
-                "Checked uploaded evidence for comparable revenue and reported EBITDA."
+                "Calculated financial metrics from comparable uploaded actuals and supported schedules."
                 if uploaded
                 else "Deterministic M3 financial analysis completed.",
             ),
@@ -336,8 +336,7 @@ class WorkflowNodes:
                 report,
                 limitations=(
                     "Analysis uses the uploaded data room and may be incomplete.",
-                    "Uploaded finance compares supported revenue and reported EBITDA. Metrics "
-                    "requiring reviewed schedules or adjustments are shown as unknown.",
+                    "Financial metrics without complete, comparable uploaded schedules remain unknown.",
                     *report.limitations[1:],
                 ),
             )
