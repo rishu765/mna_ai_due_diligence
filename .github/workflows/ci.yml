@@ -36,6 +36,9 @@ jobs:
   container:
     runs-on: ubuntu-latest
     needs: quality
+    env:
+      MADD_BOOTSTRAP_ADMIN_EMAIL: pilot@example.com
+      MADD_BOOTSTRAP_ADMIN_PASSWORD: SyntheticPilotPassword!2026
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -55,8 +58,8 @@ jobs:
             --cpus 2 \
             --env MADD_DOCUMENT_KEY=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8= \
             --env MADD_CHECKPOINT_KEY=Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA= \
-            --env MADD_BOOTSTRAP_ADMIN_EMAIL=pilot@example.com \
-            --env MADD_BOOTSTRAP_ADMIN_PASSWORD=SyntheticPilotPassword!2026 \
+            --env MADD_BOOTSTRAP_ADMIN_EMAIL \
+            --env MADD_BOOTSTRAP_ADMIN_PASSWORD \
             --env MADD_ALLOWED_HOSTS=127.0.0.1 \
             --env MADD_ENVIRONMENT=ci \
             --env MADD_RELEASE_SHA=${{ github.sha }} \
@@ -82,6 +85,22 @@ jobs:
             sleep 1
           done
           test "$(docker inspect --format='{{.State.Health.Status}}' madd-pilot-smoke)" = "healthy"
+      - name: Set up Node for browser tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: tests/browser/package-lock.json
+      - name: Install browser test dependencies
+        working-directory: tests/browser
+        run: |
+          npm ci --ignore-scripts
+          npx --no-install playwright install --with-deps chromium
+      - name: Run DealLens browser regression tests
+        working-directory: tests/browser
+        env:
+          MADD_BROWSER_BASE_URL: http://127.0.0.1:18000
+        run: npm test
       - name: Show logs on failure
         if: failure()
         run: docker logs madd-pilot-smoke
