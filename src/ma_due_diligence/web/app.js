@@ -2,6 +2,8 @@
   "use strict";
 
   const state = { token: null, user: null, deals: [], deal: null, documents: [], methodology: null, aiPolicy: null, run: null, reviewHistory: null, report: null, equityBrief: null };
+  const sessionKey = "deallens.session";
+  const viewKey = "deallens.view";
   const uploadingDeals = new Set();
   const loginView = document.querySelector("#login-view");
   const application = document.querySelector("#application");
@@ -24,6 +26,43 @@
       route(element.dataset.route);
     });
   });
+
+  void restoreSession();
+
+  function readTabValue(key) {
+    try { return window.sessionStorage.getItem(key); } catch (_) { return null; }
+  }
+
+  function writeTabValue(key, value) {
+    try {
+      if (value === null) window.sessionStorage.removeItem(key);
+      else window.sessionStorage.setItem(key, value);
+    } catch (_) { /* The app can still run in memory when tab storage is disabled. */ }
+  }
+
+  function readSavedView() {
+    try { return JSON.parse(readTabValue(viewKey)); } catch (_) { return null; }
+  }
+
+  async function restoreSession() {
+    const token = readTabValue(sessionKey);
+    if (!token) return;
+    state.token = token;
+    loginView.hidden = true;
+    try {
+      const user = await api("/pilot/me");
+      await loadDeals(user, readSavedView());
+    } catch (_) {
+      if (!state.token) return; // A 401 already cleared the invalid session.
+      state.token = null;
+      state.user = null;
+      application.hidden = true;
+      loginView.hidden = false;
+      const error = document.querySelector("#login-error");
+      error.textContent = "Could not restore your workspace. Refresh to try again, or sign in below.";
+      error.hidden = false;
+    }
+  }
 
   async function api(path, options = {}) {
     const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
@@ -58,16 +97,10 @@
         }),
       });
       state.token = payload.access_token;
-      state.user = payload.user;
-      loginView.hidden = true;
-      application.hidden = false;
-      document.querySelector("#user-name").textContent = state.user.display_name;
-      document.querySelector("#user-role").textContent = state.user.is_pilot_admin
-        ? "Pilot administrator"
-        : "Deal team member";
-      document.querySelector("#user-avatar").textContent = initials(state.user.display_name);
-      await loadDeals();
+      await loadDeals(payload.user);
+      writeTabValue(sessionKey, state.token);
     } catch (failure) {
+      if (state.token) resetSession();
       error.textContent = failure.message;
       error.hidden = false;
     } finally {
@@ -81,6 +114,8 @@
   }
 
   function resetSession() {
+    writeTabValue(sessionKey, null);
+    writeTabValue(viewKey, null);
     state.token = null;
     state.user = null;
     state.deals = [];
@@ -97,9 +132,20 @@
     document.querySelector("#password").value = "";
   }
 
-  async function loadDeals() {
-    pageContent.innerHTML = loading("Loading deal workspaces…");
+  async function loadDeals(user, savedView = null) {
     state.deals = await api("/pilot/deals");
+    state.user = user;
+    document.querySelector("#user-name").textContent = user.display_name;
+    document.querySelector("#user-role").textContent = user.is_pilot_admin
+      ? "Pilot administrator"
+      : "Deal team member";
+    document.querySelector("#user-avatar").textContent = initials(user.display_name);
+    loginView.hidden = true;
+    application.hidden = false;
+    if (savedView && state.deals.some((deal) => deal.deal_id === savedView.dealId)) {
+      await setDeal(savedView.dealId, savedView.page);
+      return;
+    }
     route("deals");
   }
 
@@ -119,11 +165,13 @@
       review: renderReview,
       report: renderReport,
     };
+    if (!Object.hasOwn(renderers, name)) return;
+    writeTabValue(viewKey, JSON.stringify({ page: name, dealId: name === "deals" ? null : state.deal.deal_id }));
     renderers[name]();
     pageContent.focus();
   }
 
-  async function setDeal(dealId) {
+  async function setDeal(dealId, page = "overview") {
     state.deal = state.deals.find((deal) => deal.deal_id === dealId);
     state.documents = [];
     state.methodology = null;
@@ -147,7 +195,10 @@
       }
     }
     if (!state.deal || state.deal.deal_id !== dealId) return;
-    route("overview");
+    const availablePages = Array.from(document.querySelectorAll(".nav-item"))
+      .filter((item) => !item.hidden && item.dataset.route !== "deals")
+      .map((item) => item.dataset.route);
+    route(availablePages.includes(page) ? page : "overview");
   }
 
   function renderDeals() {
