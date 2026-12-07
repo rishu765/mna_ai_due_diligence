@@ -59,8 +59,10 @@ $env:MADD_BOOTSTRAP_ADMIN_NAME = "Pilot Reviewer"
 ```
 
 Open `http://127.0.0.1:8000/`. The bootstrap account is created only when the configured email does
-not already exist. The browser keeps the access token in tab memory rather than persistent browser
-storage.
+not already exist. The browser uses session storage to carry the access token across refreshes in
+the same tab. The UI verifies the token with the server before restoring the workspace and clears
+it on sign-out or when the server rejects the session.
+The address bar tracks the active workspace page so Back and Forward can reopen prior views.
 
 ## API boundary
 

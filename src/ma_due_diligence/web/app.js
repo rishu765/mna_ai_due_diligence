@@ -2,7 +2,11 @@
   "use strict";
 
   const state = { token: null, user: null, deals: [], deal: null, documents: [], methodology: null, aiPolicy: null, run: null, reviewHistory: null, report: null, equityBrief: null };
+  const sessionKey = "deallens.session";
+  const viewKey = "deallens.view";
   const uploadingDeals = new Set();
+  let viewRevision = 0;
+  let openingDeal = false;
   const loginView = document.querySelector("#login-view");
   const application = document.querySelector("#application");
   const pageContent = document.querySelector("#page-content");
@@ -24,15 +28,90 @@
       route(element.dataset.route);
     });
   });
+  window.addEventListener("popstate", () => {
+    if (dialog.open) dialog.close();
+    if (state.user) void restoreView(readLocationView());
+  });
+
+  void restoreSession();
+
+  function readTabValue(key) {
+    try { return window.sessionStorage.getItem(key); } catch (_) { return null; }
+  }
+
+  function writeTabValue(key, value) {
+    try {
+      if (value === null) window.sessionStorage.removeItem(key);
+      else window.sessionStorage.setItem(key, value);
+    } catch (_) { /* The app can still run in memory when tab storage is disabled. */ }
+  }
+
+  function readSavedView() {
+    try { return JSON.parse(readTabValue(viewKey)); } catch (_) { return null; }
+  }
+
+  function readLocationView() {
+    if (window.location.hash === "#deals") return { page: "deals", dealId: null };
+    const match = /^#deal\/([a-z0-9-]+)\/([a-z]+)$/i.exec(window.location.hash);
+    return match ? { dealId: match[1], page: match[2] } : null;
+  }
+
+  function rememberView(page, dealId, mode) {
+    const hash = dealId === null ? "#deals" : `#deal/${dealId}/${page}`;
+    writeTabValue(viewKey, JSON.stringify({ page, dealId }));
+    if (window.location.hash === hash) return;
+    if (mode === "replace") window.history.replaceState(null, "", hash);
+    else window.history.pushState(null, "", hash);
+  }
+
+  function dealPage(deal, page) {
+    const equity = deal.transaction_type === "equity_research";
+    const available = equity
+      ? ["overview", "documents", "equity"]
+      : ["overview", "documents", "analysis", "findings", "financials", "review", "report"];
+    return available.includes(page) ? page : "overview";
+  }
+
+  async function restoreView(view) {
+    const deal = view?.dealId && state.deals.find((item) => item.deal_id === view.dealId);
+    if (!deal) {
+      route("deals", "replace");
+    } else if (state.deal === deal && !openingDeal) {
+      route(dealPage(deal, view.page), "replace");
+    } else {
+      await setDeal(deal.deal_id, view.page, "replace");
+    }
+  }
+
+  async function restoreSession() {
+    const token = readTabValue(sessionKey);
+    if (!token) return;
+    state.token = token;
+    loginView.hidden = true;
+    try {
+      const user = await api("/pilot/me");
+      await loadDeals(user, readLocationView() ?? readSavedView());
+    } catch (_) {
+      if (!state.token) return; // A 401 already cleared the invalid session.
+      state.token = null;
+      state.user = null;
+      application.hidden = true;
+      loginView.hidden = false;
+      const error = document.querySelector("#login-error");
+      error.textContent = "Could not restore your workspace. Refresh to try again, or sign in below.";
+      error.hidden = false;
+    }
+  }
 
   async function api(path, options = {}) {
     const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
-    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    const token = state.token;
+    if (token) headers.Authorization = `Bearer ${token}`;
     const response = await fetch(path, { ...options, headers });
     if (response.status === 204) return null;
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
-      if (response.status === 401 && state.token) resetSession();
+      if (response.status === 401 && token && state.token === token) resetSession();
       const detail = Array.isArray(body.detail)
         ? body.detail.map((item) => item.msg || "Invalid value").join(" ")
         : typeof body.detail === "object"
@@ -58,16 +137,10 @@
         }),
       });
       state.token = payload.access_token;
-      state.user = payload.user;
-      loginView.hidden = true;
-      application.hidden = false;
-      document.querySelector("#user-name").textContent = state.user.display_name;
-      document.querySelector("#user-role").textContent = state.user.is_pilot_admin
-        ? "Pilot administrator"
-        : "Deal team member";
-      document.querySelector("#user-avatar").textContent = initials(state.user.display_name);
-      await loadDeals();
+      await loadDeals(payload.user);
+      writeTabValue(sessionKey, state.token);
     } catch (failure) {
+      if (state.token) resetSession();
       error.textContent = failure.message;
       error.hidden = false;
     } finally {
@@ -81,6 +154,10 @@
   }
 
   function resetSession() {
+    viewRevision += 1;
+    openingDeal = false;
+    writeTabValue(sessionKey, null);
+    writeTabValue(viewKey, null);
     state.token = null;
     state.user = null;
     state.deals = [];
@@ -97,14 +174,21 @@
     document.querySelector("#password").value = "";
   }
 
-  async function loadDeals() {
-    pageContent.innerHTML = loading("Loading deal workspaces…");
+  async function loadDeals(user, savedView = null) {
     state.deals = await api("/pilot/deals");
-    route("deals");
+    state.user = user;
+    document.querySelector("#user-name").textContent = user.display_name;
+    document.querySelector("#user-role").textContent = user.is_pilot_admin
+      ? "Pilot administrator"
+      : "Deal team member";
+    document.querySelector("#user-avatar").textContent = initials(user.display_name);
+    loginView.hidden = true;
+    application.hidden = false;
+    await restoreView(savedView);
   }
 
-  function route(name) {
-    if (name !== "deals" && !state.deal) return;
+  function route(name, mode = "push") {
+    if (name !== "deals" && (!state.deal || openingDeal)) return;
     document.querySelectorAll(".nav-item").forEach((item) => {
       item.classList.toggle("is-active", item.dataset.route === name);
     });
@@ -119,12 +203,22 @@
       review: renderReview,
       report: renderReport,
     };
+    if (!Object.hasOwn(renderers, name)) return;
+    viewRevision += 1;
+    openingDeal = false;
+    rememberView(name, name === "deals" ? null : state.deal.deal_id, mode);
     renderers[name]();
     pageContent.focus();
   }
 
-  async function setDeal(dealId) {
-    state.deal = state.deals.find((deal) => deal.deal_id === dealId);
+  async function setDeal(dealId, page = "overview", mode = "push") {
+    const deal = state.deals.find((item) => item.deal_id === dealId);
+    if (!deal) return;
+    const requestedPage = dealPage(deal, page);
+    const revision = ++viewRevision;
+    openingDeal = true;
+    state.deal = deal;
+    rememberView(requestedPage, dealId, mode);
     state.documents = [];
     state.methodology = null;
     state.aiPolicy = null;
@@ -135,19 +229,23 @@
     const equity = state.deal.transaction_type === "equity_research";
     document.querySelectorAll(".nav-item").forEach((item) => {
       item.hidden = equity ? ["analysis", "findings", "financials", "review", "report"].includes(item.dataset.route) : item.dataset.route === "equity";
-      if (item.dataset.route !== "deals") item.disabled = false;
+      if (item.dataset.route !== "deals") item.disabled = true;
     });
     if (!equity) {
       pageContent.innerHTML = loading("Restoring the latest persisted run…");
       try {
-        state.run = await api(`/pilot/deals/${dealId}/runs/latest`);
-        if (state.run) state.deal.status = state.run.status;
+        const run = await api(`/pilot/deals/${dealId}/runs/latest`);
+        if (revision !== viewRevision) return;
+        state.run = run;
+        if (run) deal.status = run.status;
       } catch (failure) {
+        if (revision !== viewRevision) return;
         toast(failure.message, true);
       }
     }
-    if (!state.deal || state.deal.deal_id !== dealId) return;
-    route("overview");
+    openingDeal = false;
+    document.querySelectorAll(".nav-item").forEach((item) => { item.disabled = item.hidden; });
+    route(requestedPage, "replace");
   }
 
   function renderDeals() {
@@ -216,6 +314,7 @@
   }
 
   async function renderDocuments() {
+    const revision = viewRevision;
     setHeading(`${state.deal.transaction_type === "equity_research" ? "Equity" : "Deals"} / ${state.deal.name}`, "Documents");
     const dealId = state.deal.deal_id;
     pageContent.innerHTML = loading("Loading the encrypted document inventory…");
@@ -223,12 +322,12 @@
     try {
       documents = await api(`/pilot/deals/${dealId}/documents`);
     } catch (failure) {
-      if (state.deal?.deal_id === dealId && document.querySelector('[data-route="documents"].is-active')) {
+      if (revision === viewRevision) {
         pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
       }
       return;
     }
-    if (state.deal?.deal_id !== dealId || !document.querySelector('[data-route="documents"].is-active')) return;
+    if (revision !== viewRevision) return;
     state.documents = documents;
     const indexed = state.documents.filter((item) => item.status === "indexed").length;
     const exceptions = state.documents.filter((item) => ["partial", "failed"].includes(item.status)).length;
@@ -323,16 +422,18 @@
   }
 
   async function renderEquity() {
+    const revision = viewRevision;
     const dealId = state.deal.deal_id;
     setHeading(`Equity / ${state.deal.name}`, "Equity research");
     pageContent.innerHTML = loading("Reviewing indexed public documents…");
     try {
-      state.equityBrief = await api(`/pilot/deals/${dealId}/equity-research/brief`);
+      const brief = await api(`/pilot/deals/${dealId}/equity-research/brief`);
+      if (revision !== viewRevision) return;
+      state.equityBrief = brief;
     } catch (failure) {
-      pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+      if (revision === viewRevision) pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
       return;
     }
-    if (!state.deal || state.deal.deal_id !== dealId) return;
     const brief = state.equityBrief;
     const gaps = brief.sections.filter((section) => section.status === "evidence_gap").length;
     pageContent.innerHTML = `
@@ -425,6 +526,7 @@
   }
 
   async function renderAnalysis() {
+    const revision = viewRevision;
     setHeading(`Deals / ${state.deal.name}`, "Analysis");
     const dealId = state.deal.deal_id;
     pageContent.innerHTML = loading("Loading analysis and document status…");
@@ -432,12 +534,12 @@
     try {
       documents = await api(`/pilot/deals/${dealId}/documents`);
     } catch (failure) {
-      if (state.deal?.deal_id === dealId && document.querySelector('[data-route="analysis"].is-active')) {
+      if (revision === viewRevision) {
         pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
       }
       return;
     }
-    if (state.deal?.deal_id !== dealId || !document.querySelector('[data-route="analysis"].is-active')) return;
+    if (revision !== viewRevision) return;
     const readyUploads = documents.filter((item) => ["indexed", "partial"].includes(item.status));
     const hasUploads = readyUploads.length > 0;
     const uploaded = state.run?.source === "uploaded";
@@ -495,6 +597,7 @@
   }
 
   async function runAnalysis(source, dealId) {
+    const revision = viewRevision;
     const token = state.token;
     const pending = document.createElement("div");
     pending.innerHTML = loading(source === "uploaded"
@@ -508,7 +611,7 @@
       state.report = null;
       toast(run.review_required ? "Analysis is ready for human review." :
         run.status === "failed" ? "The analysis could not finish." : "Analysis finished.", run.status === "failed");
-      route("analysis");
+      if (revision === viewRevision) route("analysis");
     } catch (failure) {
       toast(failure.message, true);
     } finally {
@@ -525,13 +628,16 @@
   }
 
   async function renderFinancials() {
+    const revision = viewRevision;
     setHeading(`Deals / ${state.deal.name}`, "Financials");
     if (!state.methodology) {
       pageContent.innerHTML = loading("Loading the versioned financial methodology…");
       try {
-        state.methodology = await api(`/pilot/deals/${state.deal.deal_id}/financial-methodology`);
+        const methodology = await api(`/pilot/deals/${state.deal.deal_id}/financial-methodology`);
+        if (revision !== viewRevision) return;
+        state.methodology = methodology;
       } catch (failure) {
-        pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+        if (revision === viewRevision) pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
         return;
       }
     }
@@ -682,6 +788,7 @@
   }
 
   async function renderReview(detailed = false) {
+    const revision = viewRevision;
     setHeading(`Deals / ${state.deal.name}`, "Review queue");
     if (!state.run) {
       pageContent.innerHTML = empty("✓", "Nothing to review", "Start an analysis run to create the material-review queue.", "Open analysis", "analysis");
@@ -690,18 +797,19 @@
     }
     if (!state.reviewHistory) {
       try {
-        state.reviewHistory = await api(`/pilot/deals/${state.deal.deal_id}/runs/${state.run.run_id}/review-history`);
+        const history = await api(`/pilot/deals/${state.deal.deal_id}/runs/${state.run.run_id}/review-history`);
+        if (revision !== viewRevision) return;
+        state.reviewHistory = history;
       } catch (failure) {
-        pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+        if (revision === viewRevision) pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
         return;
       }
     }
     if (!state.aiPolicy) {
-      try {
-        state.aiPolicy = await api(`/pilot/deals/${state.deal.deal_id}/ai-policy`);
-      } catch (_) {
-        state.aiPolicy = { enabled: false, human_approval_required: true };
-      }
+      const policy = await api(`/pilot/deals/${state.deal.deal_id}/ai-policy`)
+        .catch(() => ({ enabled: false, human_approval_required: true }));
+      if (revision !== viewRevision) return;
+      state.aiPolicy = policy;
     }
     const required = state.run.review_required;
     const findingDecisions = state.run.findings.map((finding) => `
@@ -817,25 +925,27 @@
   }
 
   async function submitReview(button, rationale, decisions) {
+    const revision = viewRevision;
+    const deal = state.deal;
+    const runId = state.run.run_id;
+    const path = `/pilot/deals/${deal.deal_id}/runs/${runId}`;
     button.disabled = true;
     button.textContent = "Applying review…";
     try {
-      state.run = await api(`/pilot/deals/${state.deal.deal_id}/runs/${state.run.run_id}/review`, {
+      const run = await api(`${path}/review`, {
         method: "POST",
         body: JSON.stringify({ rationale, decisions }),
       });
-      state.reviewHistory = await api(`/pilot/deals/${state.deal.deal_id}/runs/${state.run.run_id}/review-history`);
-      if (state.run.report_available) {
-        state.report = await api(`/pilot/deals/${state.deal.deal_id}/runs/${state.run.run_id}/report`);
-        toast("Review history recorded and report generated.");
-        route("report");
-      } else {
-        toast("Review history recorded; the run is waiting for requested information.");
-        route("review");
-      }
+      if (state.deal !== deal || state.run?.run_id !== runId) return;
+      state.run = run;
+      state.reviewHistory = null;
+      state.report = null;
+      toast(run.report_available ? "Review history recorded and report generated."
+        : "Review history recorded; the run is waiting for requested information.");
+      if (revision === viewRevision) route(run.report_available ? "report" : "review");
     } catch (failure) {
       toast(failure.message, true);
-      route("review");
+      if (revision === viewRevision) route("review");
     }
   }
 
@@ -850,6 +960,7 @@
   }
 
   async function renderReport() {
+    const revision = viewRevision;
     setHeading(`Deals / ${state.deal.name}`, "Report");
     if (!state.run?.report_available) {
       pageContent.innerHTML = empty("▣", "Report is not available", "Complete the required human review before generating the diligence report.", "Open review queue", "review");
@@ -858,8 +969,14 @@
     }
     if (!state.report) {
       pageContent.innerHTML = loading("Loading reviewed report…");
-      try { state.report = await api(`/pilot/deals/${state.deal.deal_id}/runs/${state.run.run_id}/report`); }
-      catch (failure) { pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`; return; }
+      try {
+        const report = await api(`/pilot/deals/${state.deal.deal_id}/runs/${state.run.run_id}/report`);
+        if (revision !== viewRevision) return;
+        state.report = report;
+      } catch (failure) {
+        if (revision === viewRevision) pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+        return;
+      }
     }
     const report = state.report.report;
     const citationCount = report.sections.reduce((total, section) => total + section.findings.reduce((sectionTotal, finding) => sectionTotal + finding.citations.length, 0), 0);
@@ -939,7 +1056,7 @@
       state.deals.unshift(created);
       dialog.close();
       toast("Workspace created.");
-      renderDeals();
+      if (!state.deal) renderDeals();
     } catch (failure) {
       error.textContent = failure.message;
       error.hidden = false;
