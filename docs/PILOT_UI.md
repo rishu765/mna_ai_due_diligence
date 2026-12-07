@@ -62,6 +62,7 @@ Open `http://127.0.0.1:8000/`. The bootstrap account is created only when the co
 not already exist. The browser uses session storage to carry the access token across refreshes in
 the same tab. The UI verifies the token with the server before restoring the workspace and clears
 it on sign-out or when the server rejects the session.
+The address bar tracks the active workspace page so Back and Forward can reopen prior views.
 
 ## API boundary
 
