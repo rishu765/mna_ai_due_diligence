@@ -10,6 +10,14 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import cast
 
+from ma_due_diligence.deal_rules import (
+    DEFAULT_POLICY,
+    DealRule,
+    DealRulePayload,
+    DealRulePolicy,
+    rule_from_payload,
+    rule_payload,
+)
 from ma_due_diligence.security.models import (
     DealMembership,
     DealRole,
@@ -32,7 +40,19 @@ from .models import (
     StoredDocumentStatus,
 )
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
+
+_SCHEMA_V5 = """
+CREATE TABLE IF NOT EXISTS pilot_deal_rule_versions (
+    deal_id TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (version > 0),
+    rules_json TEXT NOT NULL,
+    published_by TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    PRIMARY KEY (deal_id, version),
+    FOREIGN KEY (deal_id) REFERENCES pilot_deals(deal_id) ON DELETE CASCADE
+);
+"""
 
 _SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS pilot_schema_migrations (
@@ -258,6 +278,11 @@ class PilotDatabase:
                 (3,),
             )
             connection.executescript(_SCHEMA_V4)
+            connection.execute(
+                "INSERT OR IGNORE INTO pilot_schema_migrations(version, applied_at) "
+                "VALUES (4, datetime('now'))"
+            )
+            connection.executescript(_SCHEMA_V5)
             connection.execute(
                 "INSERT OR IGNORE INTO pilot_schema_migrations(version, applied_at) "
                 "VALUES (?, datetime('now'))",
@@ -915,6 +940,50 @@ class PilotDatabase:
                 (deal_id,),
             ).fetchall()
         return tuple(_audit_from_row(row) for row in rows)
+
+    def deal_rule_policy(self, deal_id: str) -> DealRulePolicy:
+        with self._connection() as connection:
+            row = connection.execute(
+                """SELECT version, rules_json FROM pilot_deal_rule_versions
+                   WHERE deal_id = ? ORDER BY version DESC LIMIT 1""",
+                (deal_id,),
+            ).fetchone()
+        if row is None:
+            return DEFAULT_POLICY
+        rules = cast(list[DealRulePayload], json.loads(row["rules_json"]))
+        return DealRulePolicy(int(row["version"]), tuple(map(rule_from_payload, rules)))
+
+    def publish_deal_rules(
+        self,
+        deal_id: str,
+        *,
+        expected_version: int,
+        rules: tuple[DealRule, ...],
+        event: PilotAuditEvent,
+    ) -> DealRulePolicy:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT COALESCE(MAX(version), 0) FROM pilot_deal_rule_versions WHERE deal_id = ?",
+                (deal_id,),
+            ).fetchone()
+            current = int(row[0])
+            if current != expected_version:
+                raise PersistenceConflictError("The rules were updated. Reload before publishing.")
+            version = current + 1
+            connection.execute(
+                """INSERT INTO pilot_deal_rule_versions
+                   (deal_id, version, rules_json, published_by, published_at) VALUES (?, ?, ?, ?, ?)""",
+                (
+                    deal_id,
+                    version,
+                    _json_dumps([rule_payload(rule) for rule in rules]),
+                    event.actor_id,
+                    event.occurred_at.isoformat(),
+                ),
+            )
+            _append_audit_event(connection, event)
+        return DealRulePolicy(version, rules)
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:

@@ -48,6 +48,7 @@ from ma_due_diligence.workflow_final.models import (
 from ma_due_diligence.workflow_final.rerun import RerunBaseline, chunk_keys, finding_snapshots
 
 from .pilot_documents import PilotDocumentProcessingService
+from .pilot_rules import policy_payload, rule_results_payload
 
 
 class PilotRunService:
@@ -93,6 +94,7 @@ class PilotRunService:
             thread_id=run_id,
             questions=questions,
             rerun_baseline=self._rerun_baseline(deal_id, demo=True),
+            rule_policy=self._database.deal_rule_policy(deal_id),
         )
         self._save_started_run(state, deal_id=deal_id, actor_id=actor_id)
         return state
@@ -134,6 +136,7 @@ class PilotRunService:
             uploaded_corpus=corpus,
             questions=questions,
             rerun_baseline=self._rerun_baseline(deal_id, demo=False),
+            rule_policy=self._database.deal_rule_policy(deal_id),
         )
         self._save_started_run(state, deal_id=deal_id, actor_id=actor_id)
         return state
@@ -329,6 +332,7 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
     request = state.get("review_request")
     workflow_request = state.get("request")
     baseline = state.get("rerun_baseline")
+    rule_policy = state.get("rule_policy")
     questions = state.get("questions", ())
     active_questions = set(questions)
     reused_questions = set(state.get("reused_questions", ()))
@@ -341,6 +345,8 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
     document_names = {item.document_id: item.filename for item in state.get("documents", ())}
     return {
         "run_id": run_id,
+        "rule_policy": None if rule_policy is None else policy_payload(rule_policy),
+        "rule_results": rule_results_payload(state.get("rule_results", ())),
         "source": None
         if workflow_request is None
         else ("uploaded" if workflow_request.manifest_path is None else "demo"),

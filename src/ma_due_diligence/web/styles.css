@@ -117,6 +117,12 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); box-shad
 .question-results blockquote { margin: 12px 0 0; padding: 12px; border-left: 3px solid var(--green); background: var(--green-soft); }
 .question-results blockquote small { display: block; margin: 4px 0; }
 .question-results blockquote p { white-space: pre-wrap; }
+.rule-card .field-grid { margin-bottom: 12px; }
+.rule-condition { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 12px; align-items: center; }
+.rule-condition label { margin: 8px 0; }
+.rule-buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.rule-preview { margin-top: 14px; }
+@media (max-width: 850px) { .rule-condition { grid-template-columns: 1fr 1fr; } }
 .document-list { display: grid; gap: 10px; }
 .document-row { display: flex; align-items: start; justify-content: space-between; gap: 18px; padding: 18px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
 .document-row h3 { margin: 0 0 6px; font-size: 15px; overflow-wrap: anywhere; }

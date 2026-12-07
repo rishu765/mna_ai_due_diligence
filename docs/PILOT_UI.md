@@ -53,6 +53,21 @@ API clients starting either type of analysis must send the question list as JSON
 {"questions":[{"workstream":"legal_contractual","text":"Which customers must consent to a change of control?"}]}
 ```
 
+## Deal rules
+
+Open **Rules & Methodology** on an M&A workspace. Reviewers and pilot administrators can add,
+edit, disable, or remove configurable rules. Deal analysts can read them. Each rule has a finding
+title, a severity, and conditions combined with **All (AND)** or **Any (OR)**. For example, change
+the largest-customer threshold from 20% to 25%, or add a rule for adjusted net debt above an amount
+in the deal currency. Conditions compare supported deal-level metrics. Contract expiry and
+customer share are deal-level measurements and do not imply that both refer to the same customer.
+
+**Preview changes** uses the latest run’s evidence when available. Unknown inputs remain unknown.
+**Publish rules** creates a version scoped to the deal. Future runs snapshot that policy and
+create source-linked findings for rules that trigger. Earlier runs retain their rule snapshot
+and decisions. Released reports and financial exports identify published rule versions.
+Core calculations, evidence controls, access, and review gates remain part of the engine.
+
 ## Runtime
 
 The `madd-pilot-api` command starts one local FastAPI application that serves the authenticated API

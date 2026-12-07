@@ -78,6 +78,7 @@ class SpecialistCoordinator:
         financial_findings: tuple[FinancialFindingOutput, ...] = (),
         use_demo_rules: bool = True,
         question_evidence: tuple[QuestionEvidence, ...] | None = None,
+        override_customer_concentration: bool = False,
     ) -> CoordinatorResult:
         evidence_by_agent: dict[str, tuple[DiligenceEvidenceResult, ...]] = {}
         warning_by_agent: dict[str, tuple[RetrievalWarning, ...]] = {}
@@ -146,7 +147,12 @@ class SpecialistCoordinator:
                 errors.append(AgentError(analyzer.agent_id, type(error).__name__, str(error)))
 
         raw_findings = tuple(
-            finding for result in specialist_results for finding in result.findings
+            finding
+            for result in specialist_results
+            for finding in result.findings
+            if not override_customer_concentration
+            or finding.finding.finding_id
+            not in {"fin-customer-concentration", "commercial-customer-concentration"}
         ) + conflict_findings(engagement.engagement_id, claims, investigation)
         consolidated = self._consolidator.consolidate(raw_findings)
         # The demo knows its named counterparties. Uploaded evidence can concern unrelated parties.

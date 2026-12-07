@@ -10,6 +10,7 @@ from typing import Any, cast
 
 from langgraph.types import interrupt
 
+from ma_due_diligence.deal_rules import CUSTOMER_CONCENTRATION, DEFAULT_POLICY, evaluate_rules
 from ma_due_diligence.domain import FindingStatus, ReviewActionType, ReviewStatus, Severity
 from ma_due_diligence.errors import IndexingError, VdrIngestionError
 from ma_due_diligence.retrieval.embedding import DeterministicHashEmbedder
@@ -43,6 +44,7 @@ from ma_due_diligence.workflow_final.rerun import (
     retrieval_signature,
 )
 from ma_due_diligence.workflow_final.review import apply_review, build_review_request
+from ma_due_diligence.workflow_final.rule_inputs import available_rule_inputs, rule_findings
 from ma_due_diligence.workflow_final.services import WorkflowServices
 
 
@@ -248,6 +250,16 @@ class WorkflowNodes:
         retriever = HybridDiligenceRetriever(
             state["index"], ingestion_issues=state["corpus"].issues
         )
+        policy = state.get("rule_policy")
+        configured = policy is not None and policy.version > 0
+        concentration_rule = (
+            None
+            if policy is None
+            else next(
+                (rule for rule in policy.rules if rule.rule_id == CUSTOMER_CONCENTRATION), None
+            )
+        )
+        override_concentration = configured and concentration_rule != DEFAULT_POLICY.rules[0]
         try:
             result = self.services.coordinator_factory(retriever).run(
                 engagement=state["request"].engagement,
@@ -255,6 +267,7 @@ class WorkflowNodes:
                 financial_findings=state["financial"].findings,
                 use_demo_rules=state["request"].manifest_path is not None,
                 question_evidence=state.get("question_evidence"),
+                override_customer_concentration=override_concentration,
             )
         except Exception as error:  # coordinator is an isolation boundary
             return self._fail(
@@ -264,8 +277,29 @@ class WorkflowNodes:
                 str(error),
                 started,
             )
+        rules: WorkflowState = {}
+        if policy is not None:
+            inputs = available_rule_inputs(state)
+            evaluations = evaluate_rules(policy, inputs)
+            rules["rule_inputs"] = inputs
+            rules["rule_results"] = evaluations
+            if configured:
+                additions = rule_findings(state["request"].run_id, policy, evaluations)
+                result = replace(
+                    result,
+                    findings=(
+                        *result.findings,
+                        *(
+                            item
+                            for item in additions
+                            if override_concentration
+                            or item.finding.affected_topic != CUSTOMER_CONCENTRATION
+                        ),
+                    ),
+                )
         warnings = tuple(f"{item.agent_id.value}: {item.message}" for item in result.errors)
         return self._update(
+            **rules,
             specialist_result=result,
             conflicts=result.investigation.conflicts,
             warnings=tuple(dict.fromkeys((*state.get("warnings", ()), *warnings))),

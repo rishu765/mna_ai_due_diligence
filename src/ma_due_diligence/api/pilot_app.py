@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ma_due_diligence.deal_rules import DealRulePolicy, evaluate_rules
 from ma_due_diligence.domain import ReviewActionType
 from ma_due_diligence.financial.equity_valuation import (
     EquityScenarioInputs,
@@ -20,7 +21,12 @@ from ma_due_diligence.financial.equity_valuation import (
     equity_scenario,
 )
 from ma_due_diligence.financial.methodology import engagement_methodology_payload
-from ma_due_diligence.persistence import PilotAuditEvent, PilotDatabase, PilotDealRecord
+from ma_due_diligence.persistence import (
+    PersistenceConflictError,
+    PilotAuditEvent,
+    PilotDatabase,
+    PilotDealRecord,
+)
 from ma_due_diligence.security import (
     AuthenticationError,
     AuthorizationError,
@@ -33,6 +39,7 @@ from ma_due_diligence.security.service import PilotAuthService
 from ma_due_diligence.specialists.models import DiligenceQuestion
 from ma_due_diligence.workflow_final import HumanReviewSubmission, ReviewDecision
 from ma_due_diligence.workflow_final.models import WorkflowState, WorkflowStatus
+from ma_due_diligence.workflow_final.rule_inputs import available_rule_inputs
 
 from .equity_research import (
     EquityResearchService,
@@ -53,6 +60,13 @@ from .pilot_documents import (
     document_payload,
 )
 from .pilot_exports import GeneratedExport, build_reviewed_report_pdf, build_reviewed_workbook
+from .pilot_rules import (
+    DealRulePolicyRequest,
+    PilotDealReportResponse,
+    policy_payload,
+    rule_catalog,
+    rule_results_payload,
+)
 from .pilot_runs import PilotRunService, review_history_payload, run_payload
 from .pilot_schemas import (
     AssignDealRoleRequest,
@@ -69,7 +83,6 @@ from .pilot_schemas import (
     PilotReviewSubmissionRequest,
     PilotStartRunRequest,
 )
-from .schemas import ReportResponse
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +368,96 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             as_of_date=deal.as_of_date.isoformat(),
             materiality_threshold=deal.materiality_threshold,
         )
+
+    def rule_workspace(deal_id: str, authenticated: AuthPrincipal) -> PilotDealRecord:
+        try:
+            context.auth.require_permission(authenticated, deal_id, Permission.DEAL_READ)
+        except AuthorizationError as error:
+            raise HTTPException(status_code=404, detail="deal not found") from error
+        deal = context.database.get_deal(deal_id)
+        if deal is None or deal.transaction_type == "equity_research":
+            raise HTTPException(status_code=404, detail="diligence deal not found")
+        return deal
+
+    @app.get("/pilot/deals/{deal_id}/rules")
+    def get_deal_rules(
+        deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
+    ) -> dict[str, object]:
+        deal = rule_workspace(deal_id, authenticated)
+        try:
+            context.auth.require_permission(authenticated, deal_id, Permission.RULES_WRITE)
+            can_edit = True
+        except AuthorizationError:
+            can_edit = False
+        return {
+            **policy_payload(context.database.deal_rule_policy(deal_id)),
+            **rule_catalog(deal.reporting_currency),
+            "can_edit": can_edit,
+        }
+
+    @app.post("/pilot/deals/{deal_id}/rules/preview")
+    def preview_deal_rules(
+        deal_id: str,
+        payload: DealRulePolicyRequest,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> dict[str, object]:
+        rule_workspace(deal_id, authenticated)
+        try:
+            context.auth.require_permission(authenticated, deal_id, Permission.RULES_WRITE)
+        except AuthorizationError as error:
+            raise HTTPException(
+                status_code=403, detail="rule editing is restricted to reviewers and administrators"
+            ) from error
+        latest = _runs_or_503(context).latest_state(deal_id=deal_id)
+        active = context.database.deal_rule_policy(deal_id)
+        if active.version != payload.expected_version:
+            raise HTTPException(
+                status_code=409, detail="The rules were updated. Reload before previewing."
+            )
+        draft = DealRulePolicy(active.version + 1, tuple(item.rule() for item in payload.rules))
+        state = {} if latest is None else latest[1]
+        inputs = state.get("rule_inputs") if latest is not None else None
+        if inputs is None:
+            inputs = available_rule_inputs(state)
+        return {
+            "run_id": None if latest is None else latest[0],
+            "current": rule_results_payload(evaluate_rules(active, inputs)),
+            "proposed": rule_results_payload(evaluate_rules(draft, inputs)),
+        }
+
+    @app.put("/pilot/deals/{deal_id}/rules")
+    def publish_deal_rules(
+        deal_id: str,
+        payload: DealRulePolicyRequest,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> dict[str, object]:
+        rule_workspace(deal_id, authenticated)
+        try:
+            context.auth.require_permission(authenticated, deal_id, Permission.RULES_WRITE)
+        except AuthorizationError as error:
+            raise HTTPException(
+                status_code=403, detail="rule editing is restricted to reviewers and administrators"
+            ) from error
+        rules = tuple(item.rule() for item in payload.rules)
+        try:
+            policy = context.database.publish_deal_rules(
+                deal_id,
+                expected_version=payload.expected_version,
+                rules=rules,
+                event=PilotAuditEvent(
+                    event_id=f"audit-{uuid4().hex}",
+                    deal_id=deal_id,
+                    actor_id=authenticated.user_id,
+                    action="deal_rules.published",
+                    object_type="deal_rule_policy",
+                    object_id=str(payload.expected_version + 1),
+                    detail={"version": payload.expected_version + 1, "rule_count": len(rules)},
+                    occurred_at=datetime.now(UTC),
+                ),
+            )
+        except PersistenceConflictError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return policy_payload(policy)
 
     @app.get("/pilot/deals/{deal_id}/ai-policy")
     def get_ai_policy(
@@ -692,7 +795,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
 
     @app.get(
         "/pilot/deals/{deal_id}/runs/{run_id}/report",
-        response_model=ReportResponse,
+        response_model=PilotDealReportResponse,
     )
     def get_report(
         deal_id: str,
@@ -710,7 +813,14 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         report = state.get("report")
         if report is None:
             raise HTTPException(status_code=409, detail="report is not available")
-        return {"run_id": run_id, "status": state["status"], "report": report}
+        policy = state.get("rule_policy")
+        return {
+            "run_id": run_id,
+            "status": state["status"],
+            "report": report,
+            "rule_policy": None if policy is None else policy_payload(policy),
+            "rule_results": rule_results_payload(state.get("rule_results", ())),
+        }
 
     @app.get("/pilot/deals/{deal_id}/runs/{run_id}/exports/report.pdf")
     def export_report_pdf(
