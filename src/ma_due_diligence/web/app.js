@@ -974,11 +974,13 @@
     const displayValue = Number.isFinite(numericValue)
       ? numericValue.toLocaleString("en-GB", { maximumFractionDigits: 2 })
       : String(value);
-    return `${financial.currency} ${displayValue}${financial.unit === "million" ? "m" : ""}`;
+    const prefix = financial.currency === "USD" ? "$" : `${financial.currency} `;
+    return `${prefix}${displayValue}${financial.unit === "million" ? "m" : ""}`;
   }
   function reportMoney(value, financial) {
     if (value == null) return "Unknown";
-    return `${financial.currency} ${value}${financial.unit === "million" ? "m" : ""}`;
+    const prefix = financial.currency === "USD" ? "$" : `${financial.currency} `;
+    return `${prefix}${value}${financial.unit === "million" ? "m" : ""}`;
   }
   function formatBytes(value) {
     if (value < 1024) return `${value} B`;

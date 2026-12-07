@@ -162,7 +162,9 @@ class VdrDocumentParser:
             text = normalize_source_text(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError) as error:
             raise DocumentParseError(f"unable to read UTF-8 text: {error}") from error
-        elements = _structured_text_elements(text, "text", None)
+        elements = _structured_text_elements(
+            text, "text", None, markdown=format_ is DocumentFormat.MARKDOWN
+        )
         if not elements:
             raise DocumentParseError("document is empty")
         return ParsedVdrDocument(document, format_, elements, None)
@@ -248,9 +250,20 @@ class VdrDocumentParser:
 
 
 def _structured_text_elements(
-    text: str, prefix: str, page_number: int | None
+    text: str, prefix: str, page_number: int | None, *, markdown: bool = False
 ) -> tuple[ParsedElement, ...]:
     blocks = [" ".join(block.split()) for block in text.split("\n\n") if block.strip()]
+    if markdown:
+        blocks = [
+            part
+            for block in text.split("\n\n")
+            if block.strip()
+            for part in (
+                [line.strip() for line in block.splitlines()]
+                if all(line.strip().startswith("|") for line in block.splitlines())
+                else [" ".join(block.split())]
+            )
+        ]
     if len(blocks) == 1 and "\n" in text:
         blocks = [line.strip() for line in text.splitlines() if line.strip()]
     elements: list[ParsedElement] = []
