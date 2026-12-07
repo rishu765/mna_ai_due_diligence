@@ -1,0 +1,154 @@
+const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
+const { after, before, test } = require("node:test");
+const { chromium } = require("playwright");
+
+const baseURL = process.env.MADD_BROWSER_BASE_URL;
+const email = process.env.MADD_BOOTSTRAP_ADMIN_EMAIL;
+const password = process.env.MADD_BOOTSTRAP_ADMIN_PASSWORD;
+let browser;
+
+before(async () => {
+  assert.ok(baseURL && email && password, "Set the isolated CI target and bootstrap credentials");
+  const target = new URL(baseURL);
+  assert.equal(target.hostname, "127.0.0.1", "Run only against an isolated loopback server");
+  const response = await fetch(new URL("/version", target), { redirect: "error" });
+  assert.ok(response.ok, "The test server must be running");
+  assert.equal((await response.json()).environment, "ci", "Use disposable CI data");
+  browser = await chromium.launch({
+    executablePath: process.env.MADD_BROWSER_EXECUTABLE || undefined,
+  });
+});
+
+after(async () => {
+  await browser?.close();
+});
+
+const heading = (page, name) => page.getByRole("heading", { name, exact: true });
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const nav = (page, name) => page.locator(`.nav-item[data-route="${name}"]`);
+
+async function openNewDeal(t) {
+  const context = await browser.newContext({ baseURL });
+  t.after(() => context.close());
+  context.setDefaultTimeout(10_000);
+  context.setDefaultNavigationTimeout(10_000);
+  const page = await context.newPage();
+  await page.goto("/");
+  await page.getByLabel("Work email").fill(email);
+  await page.getByLabel("Password").fill(password);
+  await button(page, "Sign in").click();
+  await heading(page, "Your workspaces").waitFor();
+  await page.reload();
+  await heading(page, "Your workspaces").waitFor();
+
+  const name = `Browser test ${randomUUID()}`;
+  await button(page, "Create deal").click();
+  await page.getByLabel("Deal name").fill(name);
+  await page.getByLabel("Reporting currency").fill("USD");
+  await button(page, "Create workspace").click();
+  await page.locator("[data-deal-id]").filter({ hasText: name }).click();
+  await page.waitForURL("**/#deal/*/overview");
+  await nav(page, "overview").and(page.locator(".is-active")).waitFor();
+  return page;
+}
+
+test("refresh and browser history preserve navigation until sign-out", { timeout: 60_000 }, async (t) => {
+  const page = await openNewDeal(t);
+  await nav(page, "documents").click();
+  await heading(page, "Virtual data room").waitFor();
+  await nav(page, "findings").click();
+  await heading(page, "Evidence-linked findings").waitFor();
+  await page.reload();
+  await heading(page, "Evidence-linked findings").waitFor();
+
+  await page.goBack();
+  await heading(page, "Virtual data room").waitFor();
+  await page.goBack();
+  await nav(page, "overview").and(page.locator(".is-active")).waitFor();
+  await page.goBack();
+  await heading(page, "Your workspaces").waitFor();
+  await page.goForward();
+  await nav(page, "overview").and(page.locator(".is-active")).waitFor();
+  await page.goForward();
+  await heading(page, "Virtual data room").waitFor();
+  await page.goForward();
+  await heading(page, "Evidence-linked findings").waitFor();
+
+  const newTab = await page.context().newPage();
+  await newTab.goto("/");
+  await heading(newTab, "Sign in to your deal workspace").waitFor();
+  await newTab.close();
+
+  const oldToken = await page.evaluate(() => sessionStorage.getItem("deallens.session"));
+  assert.ok(oldToken);
+  await button(page, "Sign out").click();
+  await heading(page, "Sign in to your deal workspace").waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("deallens.session")), null);
+  await page.goBack();
+  await heading(page, "Sign in to your deal workspace").waitFor();
+  assert.equal(await heading(page, "Evidence-linked findings").isVisible(), false);
+  await page.evaluate((token) => sessionStorage.setItem("deallens.session", token), oldToken);
+  await page.reload();
+  await heading(page, "Sign in to your deal workspace").waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("deallens.session")), null);
+});
+
+test("uploaded evidence feeds analysis and three decisions release the report", { timeout: 60_000 }, async (t) => {
+  const page = await openNewDeal(t);
+  await nav(page, "documents").click();
+  await heading(page, "No pilot documents uploaded").waitFor();
+  await page.locator("#document-upload").setInputFiles([
+    {
+      name: "audited_financial_statements_FY2025.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("Audited financial statements\nRevenue | FY2025 USD 80 million\nEBITDA | FY2025 USD 7.5 million"),
+    },
+    {
+      name: "spruce_customer_contract.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from(
+        "Customer agreement - Spruce Shops\n" +
+        "Section 7 Change of control. Spruce Shops consent is required before a change of control.",
+      ),
+    },
+  ]);
+  await page.getByText("2 of 2 documents indexed.", { exact: true }).waitFor();
+
+  await nav(page, "analysis").click();
+  await button(page, "Run analysis").click();
+  await page.getByText("Analysis is ready for human review.", { exact: true }).waitFor();
+  await nav(page, "findings").click();
+  const citedConsent = page.locator("details.finding").filter({
+    has: page.locator("blockquote").filter({ hasText: "Spruce Shops consent is required" }),
+  });
+  await citedConsent.first().locator("summary").click();
+  await citedConsent.first().getByText(/Spruce Shops consent is required/).waitFor();
+  await nav(page, "review").click();
+  await heading(page, "Three review decisions").waitFor();
+  await nav(page, "report").click();
+  await heading(page, "Report is not available").waitFor();
+  await button(page, "Open review queue").click();
+
+  const groups = page.locator("#grouped-review-form [data-review-group]");
+  await heading(page, "Three review decisions").waitFor();
+  assert.equal(await groups.count(), 3);
+  for (const group of await groups.all()) {
+    await group.getByLabel("Decision").selectOption("approve_finding");
+    await group.getByLabel("Reason").fill("Reviewed the synthetic evidence.");
+  }
+  await button(page, "Record the three decisions").click();
+  const summary = page.locator(".report-section").filter({ has: heading(page, "Financial summary") });
+  await summary.getByText("$7.5m", { exact: true }).waitFor();
+  for (const [label, extension] of [
+    ["Download PDF report", ".pdf"],
+    ["Download Excel workbook", ".xlsx"],
+  ]) {
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      button(page, label).click(),
+    ]);
+    assert.ok(download.suggestedFilename().endsWith(extension));
+    assert.equal(await download.failure(), null);
+  }
+});

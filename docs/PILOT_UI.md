@@ -87,9 +87,22 @@ encrypted checkpoints so the server can restore and resume the run after restart
 ## Verification
 
 Automated tests cover static delivery, the authenticated reviewer run-review-report journey, the
-analyst prohibition on review, and the existing Step 5 isolation suite. Manual browser verification
-covers sign-in, deal creation, analysis, findings, financials, review, report release, error display,
-and narrow-screen layout.
+analyst prohibition on review, and the existing Step 5 isolation suite. The CI container job also
+runs Chromium against a disposable pilot database. It checks sign-in across refresh, Back and
+Forward, sign-out, and the upload-to-report flow, including the three grouped review decisions
+required before release.
+
+To run the browser suite locally, start a disposable pilot instance on `127.0.0.1` with
+`MADD_ENVIRONMENT=ci`, `MADD_AI_MODE=disabled`, and test-only keys and bootstrap credentials.
+Set `MADD_BROWSER_BASE_URL`, `MADD_BOOTSTRAP_ADMIN_EMAIL`, and `MADD_BOOTSTRAP_ADMIN_PASSWORD`
+for the test process. The suite requires a loopback CI instance because it creates test workspaces.
+From `tests/browser`, install the locked dependencies and run the suite with Node.js 22:
+
+```sh
+npm ci --ignore-scripts
+npx --no-install playwright install chromium
+npm test
+```
 
 ## Known limitations
 
