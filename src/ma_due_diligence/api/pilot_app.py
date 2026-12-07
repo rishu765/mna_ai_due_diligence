@@ -802,6 +802,8 @@ def _validate_complete_review(
     request = state.get("review_request")
     if coordinator is None or request is None:
         raise ValueError("review context is unavailable")
+    if not payload.decisions and "rerun_baseline" not in state:
+        raise ValueError("human review requires the pending decisions")
     subjects = [(item.subject_type, item.subject_id) for item in payload.decisions]
     if len(subjects) != len(set(subjects)):
         raise ValueError("each review subject may be decided only once")
@@ -820,6 +822,7 @@ def _validate_complete_review(
         if item.subject_type == "conflict" and item.action is not ReviewActionType.RESOLVE_CONFLICT:
             raise ValueError("conflicts may only be resolved")
     expected_findings = {item.finding.finding_id for item in coordinator.findings}
+    expected_findings.difference_update(state.get("carried_approvals", {}))
     submitted_findings = {
         subject_id for subject_type, subject_id in subjects if subject_type == "finding"
     }

@@ -10,13 +10,13 @@ from typing import Any, cast
 
 from langgraph.types import interrupt
 
-from ma_due_diligence.domain import ReviewActionType, Severity
+from ma_due_diligence.domain import FindingStatus, ReviewActionType, ReviewStatus, Severity
 from ma_due_diligence.errors import IndexingError, VdrIngestionError
 from ma_due_diligence.retrieval.embedding import DeterministicHashEmbedder
 from ma_due_diligence.retrieval.index import InMemoryDiligenceIndex
 from ma_due_diligence.retrieval.models import DiligenceEvidenceResult, RetrievalFilters
 from ma_due_diligence.retrieval.service import HybridDiligenceRetriever
-from ma_due_diligence.specialists.models import QuestionEvidence
+from ma_due_diligence.specialists.models import DiligenceQuestion, QuestionEvidence
 from ma_due_diligence.specialists.plans import PLANS_BY_WORKSTREAM
 from ma_due_diligence.vdr.ingestion import manifest_from_json
 from ma_due_diligence.vdr.models import IngestionRequest
@@ -27,6 +27,7 @@ from ma_due_diligence.workflow_final.models import (
     HumanReviewInput,
     HumanReviewSubmission,
     ReviewDecision,
+    ReviewRequest,
     RunEvaluationMetadata,
     TraceEvent,
     WorkflowIssue,
@@ -34,6 +35,13 @@ from ma_due_diligence.workflow_final.models import (
     WorkflowStatus,
 )
 from ma_due_diligence.workflow_final.reporting import prioritize_findings
+from ma_due_diligence.workflow_final.rerun import (
+    chunk_keys,
+    compare_findings,
+    finding_snapshots,
+    remap_evidence,
+    retrieval_signature,
+)
 from ma_due_diligence.workflow_final.review import apply_review, build_review_request
 from ma_due_diligence.workflow_final.services import WorkflowServices
 
@@ -141,26 +149,49 @@ class WorkflowNodes:
             state["index"], ingestion_issues=state["corpus"].issues
         )
         if "questions" in state:
+            corpus = state["corpus"]
+            demo = request.manifest_path is not None
+            keys = chunk_keys(corpus, demo=demo)
+            signature = retrieval_signature(corpus, keys, demo=demo)
+            chunks = {keys[chunk.chunk_id]: chunk for chunk in corpus.chunks}
+            baseline = state.get("rerun_baseline")
+            cached = {}
+            if baseline is not None and baseline.retrieval_signature == signature:
+                for item in baseline.evidence:
+                    mapped = remap_evidence(item, baseline.chunks, chunks, request.run_id)
+                    if mapped is not None:
+                        cached[DiligenceQuestion(item.workstream, item.response.query)] = mapped
+            reused = []
             question_evidence: list[QuestionEvidence] = []
             unique: dict[str, DiligenceEvidenceResult] = {}
             for question in state["questions"]:
-                plan = PLANS_BY_WORKSTREAM[question.workstream]
-                result = retriever.retrieve(
-                    question.text,
-                    filters=RetrievalFilters(request.run_id, workstreams=plan.workstreams),
-                    top_k=plan.top_k_per_query,
-                )
-                question_evidence.append(QuestionEvidence(question.workstream, result))
-                unique.update((match.chunk_id, match) for match in result.results)
+                evidence = cached.get(question)
+                if evidence is None:
+                    plan = PLANS_BY_WORKSTREAM[question.workstream]
+                    evidence = QuestionEvidence(
+                        question.workstream,
+                        retriever.retrieve(
+                            question.text,
+                            filters=RetrievalFilters(request.run_id, workstreams=plan.workstreams),
+                            top_k=plan.top_k_per_query,
+                        ),
+                    )
+                else:
+                    reused.append(question)
+                question_evidence.append(evidence)
+                unique.update((match.chunk_id, match) for match in evidence.response.results)
             return self._update(
                 question_evidence=tuple(question_evidence),
                 retrieved_evidence=tuple(unique.values()),
+                retrieval_signature=signature,
+                reused_questions=tuple(reused),
                 trace=self._trace(
                     state,
                     "retrieve_core_evidence",
                     WorkflowStatus.ANALYZING,
                     started,
-                    f"Searched {len(question_evidence)} questions and retrieved {len(unique)} unique chunks.",
+                    f"Searched {len(question_evidence) - len(reused)} questions, reused {len(reused)}, "
+                    f"and retained {len(unique)} unique chunks.",
                 ),
             )
         response = retriever.retrieve(
@@ -249,9 +280,71 @@ class WorkflowNodes:
 
     def route_for_review(self, state: WorkflowState) -> WorkflowState:
         started = perf_counter()
-        request = build_review_request(state["specialist_result"], state["request"].review_policy)
+        coordinator = state["specialist_result"]
+        request = build_review_request(coordinator, state["request"].review_policy)
+        changes: WorkflowState = {}
+        if "questions" in state:
+            snapshots = finding_snapshots(
+                coordinator.findings,
+                state["corpus"],
+                demo=state["request"].manifest_path is not None,
+            )
+            changes["finding_snapshots"] = snapshots
+            baseline = state.get("rerun_baseline")
+            if baseline is not None:
+                equivalent, differences = compare_findings(baseline.findings, snapshots)
+                changes["finding_changes"] = differences
+                removed_count = sum(change == "removed" for change, _ in differences)
+                carried = {
+                    item.finding.finding_id: baseline.approvals[previous_id]
+                    for item in coordinator.findings
+                    if (previous_id := equivalent.get(item.finding.finding_id)) is not None
+                    and previous_id in baseline.approvals
+                    and baseline.retrieval_signature == state.get("retrieval_signature")
+                    and item.finding.evidence
+                    and not (item.conflict_ids or item.finding.conflicting_fact_ids)
+                }
+                all_approved = bool(carried) and len(carried) == len(coordinator.findings)
+                if carried:
+                    request = build_review_request(
+                        coordinator, state["request"].review_policy, approved_ids=frozenset(carried)
+                    )
+                    changes["carried_approvals"] = carried
+                    changes["specialist_result"] = replace(
+                        coordinator,
+                        findings=tuple(
+                            replace(
+                                item,
+                                finding=replace(
+                                    item.finding,
+                                    status=FindingStatus.CONFIRMED,
+                                    analyst_review_status=ReviewStatus.REVIEWED,
+                                ),
+                            )
+                            if item.finding.finding_id in carried
+                            else item
+                            for item in coordinator.findings
+                        ),
+                    )
+                    if (
+                        all_approved
+                        and not removed_count
+                        and request is not None
+                        and not (request.conflict_ids or request.missing_item_ids)
+                    ):
+                        request = None
+                if removed_count:
+                    request = request or ReviewRequest((), (), (), ())
+                    request = replace(
+                        request,
+                        reasons=(
+                            f"Review why {removed_count} prior finding(s) are outside the current scope.",
+                            *request.reasons,
+                        ),
+                    )
         if request is None:
             return self._update(
+                **changes,
                 trace=self._trace(
                     state,
                     "route_for_review",
@@ -261,6 +354,7 @@ class WorkflowNodes:
                 ),
             )
         return self._update(
+            **changes,
             review_request=request,
             status=WorkflowStatus.REVIEW_REQUIRED,
             failure_code=FailureCode.REVIEW_REQUIRED,
@@ -290,6 +384,15 @@ class WorkflowNodes:
                 )
                 for item in response["decisions"]
             )
+            if not decisions and (
+                "rerun_baseline" not in state
+                or state["review_request"].conflict_ids
+                or any(
+                    item.finding.finding_id not in state.get("carried_approvals", {})
+                    for item in state["specialist_result"].findings
+                )
+            ):
+                raise ValueError("human review requires the pending decisions")
             submission = HumanReviewSubmission(
                 str(response["reviewer"]), str(response["rationale"]), decisions, datetime.now(UTC)
             )
@@ -344,7 +447,10 @@ class WorkflowNodes:
                 findings=state["final_findings"],
                 coordinator=state["specialist_result"],
                 financial=state["financial"],
-                reviews=state.get("review_actions", ()),
+                reviews=(
+                    *state.get("carried_approvals", {}).values(),
+                    *state.get("review_actions", ()),
+                ),
             )
         except (TimeoutError, ValueError) as error:
             if attempt <= self.retry_report:

@@ -184,4 +184,4 @@ class PilotReviewSubmissionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     rationale: str = Field(min_length=1, max_length=2_000)
-    decisions: list[PilotReviewDecisionRequest] = Field(min_length=1, max_length=200)
+    decisions: list[PilotReviewDecisionRequest] = Field(max_length=200)

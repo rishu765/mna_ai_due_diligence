@@ -19,6 +19,8 @@ from ma_due_diligence.api.pilot_app import PilotApiContext, create_pilot_app
 from ma_due_diligence.api.pilot_runs import PilotRunService
 from ma_due_diligence.api.pilot_runtime import PilotApplicationRuntime
 from ma_due_diligence.persistence import PilotDatabase, PilotDealRecord
+from ma_due_diligence.retrieval.models import RetrievalFilters, RetrievalResponse
+from ma_due_diligence.retrieval.service import HybridDiligenceRetriever
 from ma_due_diligence.security import DealRole
 from ma_due_diligence.security.service import PilotAuthService
 from ma_due_diligence.specialists.plans import ALL_PLANS
@@ -297,6 +299,47 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
             client.get(status_path, headers=headers).json()["question_results"]
             == run["question_results"]
         )
+        searched: list[str] = []
+        retrieve = HybridDiligenceRetriever.retrieve
+
+        def track_search(
+            self: HybridDiligenceRetriever, query: str, *, filters: RetrievalFilters, top_k: int = 5
+        ) -> RetrievalResponse:
+            searched.append(query)
+            return retrieve(self, query, filters=filters, top_k=top_k)
+
+        monkeypatch.setattr(HybridDiligenceRetriever, "retrieve", track_search)
+        submitted = {
+            "questions": [
+                questions["questions"][1],
+                {"workstream": "operational", "text": "🐙"},
+            ]
+        }
+        response = client.post(f"{run_path}?source=uploaded", headers=headers, json=submitted)
+        assert response.status_code == 201, response.text
+        rerun = response.json()
+        assert searched == ["🐙"]
+        assert rerun["rerun"]["previous_run_id"] == run["run_id"]
+        assert rerun["rerun"]["reused_count"] == 1
+        assert rerun["rerun"]["searched_count"] == 1
+        assert len(rerun["rerun"]["removed_questions"]) == 17
+        assert [match["excerpt"] for match in rerun["question_results"][0]["matches"]] == [
+            match["excerpt"] for match in financial_result["matches"]
+        ]
+        assert any(
+            item["change"] == "removed" and item["workstream"] == "legal_contractual"
+            for item in rerun["rerun"]["finding_changes"]
+        )
+        assert all(item["workstream"] != "legal_contractual" for item in rerun["findings"])
+        assert client.get(f"{status_path}/report", headers=headers).json() == report.json()
+
+        searched.clear()
+        upload(deal_id, "supplemental_notes.txt", b"Additional evidence for the same workspace.")
+        refreshed = client.post(f"{run_path}?source=uploaded", headers=headers, json=submitted)
+        assert refreshed.status_code == 201, refreshed.text
+        assert searched == ["What was FY2025 EBITDA?", "🐙"]
+        assert refreshed.json()["rerun"]["reused_count"] == 0
+        assert refreshed.json()["carried_approvals"] == []
     finally:
         runtime.close()
 

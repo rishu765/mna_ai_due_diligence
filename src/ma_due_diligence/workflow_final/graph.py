@@ -25,6 +25,7 @@ from ma_due_diligence.workflow_final.models import (
     WorkflowStatus,
 )
 from ma_due_diligence.workflow_final.nodes import WorkflowNodes
+from ma_due_diligence.workflow_final.rerun import RerunBaseline
 from ma_due_diligence.workflow_final.services import WorkflowServices
 
 CompiledWorkflow = CompiledStateGraph[WorkflowState, None, WorkflowState, WorkflowState]
@@ -106,6 +107,7 @@ class WorkflowApplication:
         thread_id: str,
         uploaded_corpus: VdrCorpus | None = None,
         questions: tuple[DiligenceQuestion, ...] | None = None,
+        rerun_baseline: RerunBaseline | None = None,
     ) -> WorkflowState:
         initial: WorkflowState = {
             "request": request,
@@ -122,6 +124,8 @@ class WorkflowApplication:
             initial["corpus"] = uploaded_corpus
         if questions is not None:
             initial["questions"] = questions
+        if rerun_baseline is not None:
+            initial["rerun_baseline"] = rerun_baseline
         return cast(WorkflowState, self.graph.invoke(initial, config=_config(thread_id)))
 
     def resume(self, *, thread_id: str, submission: HumanReviewSubmission) -> WorkflowState:
