@@ -12,6 +12,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 
+from ma_due_diligence.specialists.models import DiligenceQuestion
 from ma_due_diligence.vdr.models import VdrCorpus
 from ma_due_diligence.workflow_final.checkpointing import TrustedLocalSerializer
 from ma_due_diligence.workflow_final.models import (
@@ -99,7 +100,12 @@ class WorkflowApplication:
     graph: CompiledWorkflow
 
     def start(
-        self, request: WorkflowRequest, *, thread_id: str, uploaded_corpus: VdrCorpus | None = None
+        self,
+        request: WorkflowRequest,
+        *,
+        thread_id: str,
+        uploaded_corpus: VdrCorpus | None = None,
+        questions: tuple[DiligenceQuestion, ...] | None = None,
     ) -> WorkflowState:
         initial: WorkflowState = {
             "request": request,
@@ -114,6 +120,8 @@ class WorkflowApplication:
         }
         if uploaded_corpus is not None:
             initial["corpus"] = uploaded_corpus
+        if questions is not None:
+            initial["questions"] = questions
         return cast(WorkflowState, self.graph.invoke(initial, config=_config(thread_id)))
 
     def resume(self, *, thread_id: str, submission: HumanReviewSubmission) -> WorkflowState:

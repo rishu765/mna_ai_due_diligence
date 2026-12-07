@@ -13,7 +13,7 @@ logic or imply production readiness.
 2. View only the deal workspaces the account is authorized to access.
 3. Create a deal when signed in as the pilot administrator.
 4. Open its overview, document, analysis, finding, financial, review, and report views.
-5. Run the bundled 25-document demo or analyze readable files uploaded to this workspace.
+5. Enter diligence questions and run them against the bundled demo or uploaded files.
 6. Inspect evidence-linked findings, retained conflicts, missing information, and deterministic
    financial outputs.
 7. Complete the explicit human-review gate when authorized as a reviewer or administrator.
@@ -23,15 +23,25 @@ logic or imply production readiness.
 
 In **Documents**, choose **Upload documents** and select the extracted PDF, XLSX, CSV, text,
 Markdown, or HTML files. Check which files were indexed and resolve any upload issues.
-Then open **Analysis** and click **Run analysis** to start the four workstreams on the workspace's
-readable documents. The screen lists the filenames used and links to the review queue or report
-when the latest run covers the current files.
+Then open **Analysis** and enter one question per line under Financial, Commercial, Legal,
+or Operational. Leave unused workstreams blank. Each run needs at least one question of up to
+500 characters. There is no fixed question count. **Run analysis** searches the readable documents
+using the questions you submitted. Expand **Evidence by question** to inspect the matching source
+excerpts, their locations, and any retrieval warnings. Submitted questions and matches are saved
+with the run. The Analysis tab reuses the latest questions as editable inputs for a new run.
 
 Uploaded finance compares evidence-backed revenue and reported EBITDA where the period, currency,
 and units can be established. Adjusted EBITDA, normalized working capital, adjusted net debt, and
 calculated customer concentration remain unknown until their schedules can be mapped and reviewed.
-This mode uses generic counterparty searches and requires human review before report release.
-**Run demo analysis** remains available separately and uses the bundled synthetic corpus.
+Uploaded analysis requires human review before report release. **Run demo analysis** uses the same
+question input with the bundled synthetic corpus when the workspace has no uploaded documents.
+
+API clients starting either type of analysis must send the question list as JSON in the
+`POST /pilot/deals/{deal_id}/runs?source=uploaded` or `?source=demo` request.
+
+```json
+{"questions":[{"workstream":"legal_contractual","text":"Which customers must consent to a change of control?"}]}
+```
 
 ## Runtime
 

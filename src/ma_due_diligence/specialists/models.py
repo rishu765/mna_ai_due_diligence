@@ -23,7 +23,11 @@ from ma_due_diligence.domain import (
 )
 from ma_due_diligence.errors import DomainValidationError
 from ma_due_diligence.financial.models import FinancialFindingOutput
-from ma_due_diligence.retrieval.models import DiligenceEvidenceResult, RetrievalWarning
+from ma_due_diligence.retrieval.models import (
+    DiligenceEvidenceResult,
+    RetrievalResponse,
+    RetrievalWarning,
+)
 
 
 def _text(value: str, name: str) -> str:
@@ -78,6 +82,18 @@ class FindingRelationshipType(StrEnum):
     DEPENDS_ON = "depends_on"
     CAUSED_BY = "caused_by"
     CONTRADICTS = "contradicts"
+
+
+@dataclass(frozen=True, slots=True)
+class DiligenceQuestion:
+    workstream: DiligenceWorkstream
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionEvidence:
+    workstream: DiligenceWorkstream
+    response: RetrievalResponse
 
 
 @dataclass(frozen=True, slots=True)

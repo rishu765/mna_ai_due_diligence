@@ -117,7 +117,20 @@ test("uploaded evidence feeds analysis and three decisions release the report", 
 
   await nav(page, "analysis").click();
   await button(page, "Run analysis").click();
+  await page.getByRole("alert").getByText("Add at least one diligence question.").waitFor();
+  await page.getByLabel("Financial questions").fill("What is FY2025 EBITDA?");
+  await page.getByLabel("Legal questions").fill("Does Spruce Shops require consent?\nWhat does Section 7 say?");
+  await button(page, "Run analysis").click();
   await page.getByText("Analysis is ready for human review.", { exact: true }).waitFor();
+  await heading(page, "Evidence by question").waitFor();
+  await page.reload();
+  await heading(page, "Evidence by question").waitFor();
+  const legalQuestion = page.locator(".question-results details").filter({
+    hasText: "Does Spruce Shops require consent?",
+  });
+  await legalQuestion.locator("summary").click();
+  await legalQuestion.getByText("spruce_customer_contract.txt", { exact: true }).first().waitFor();
+  await page.locator(".question-results summary").filter({ hasText: "What does Section 7 say?" }).waitFor();
   await nav(page, "findings").click();
   const citedConsent = page.locator("details.finding").filter({
     has: page.locator("blockquote").filter({ hasText: "Spruce Shops consent is required" }),
@@ -151,4 +164,16 @@ test("uploaded evidence feeds analysis and three decisions release the report", 
     assert.ok(download.suggestedFilename().endsWith(extension));
     assert.equal(await download.failure(), null);
   }
+
+  await nav(page, "analysis").click();
+  const oldRun = await page.getByRole("heading", { name: /^Run [0-9a-f]{8}$/ }).textContent();
+  assert.equal(await page.getByLabel("Financial questions").inputValue(), "What is FY2025 EBITDA?");
+  await page.getByLabel("Financial questions").fill("What revenue was reported in FY2025?");
+  await page.getByLabel("Legal questions").clear();
+  await button(page, "Run new analysis").click();
+  await page.locator(".question-results summary").filter({
+    hasText: "What revenue was reported in FY2025?",
+  }).waitFor();
+  assert.notEqual(await page.getByRole("heading", { name: /^Run [0-9a-f]{8}$/ }).textContent(), oldRun);
+  assert.equal(await page.locator(".question-results summary").count(), 1);
 });

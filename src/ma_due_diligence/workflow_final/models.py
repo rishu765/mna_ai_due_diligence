@@ -37,7 +37,9 @@ from ma_due_diligence.specialists.models import (
     AttributedFinding,
     ConsolidatedRequest,
     CoordinatorResult,
+    DiligenceQuestion,
     FindingRelationship,
+    QuestionEvidence,
     SpecialistResult,
 )
 from ma_due_diligence.vdr.models import VdrCorpus
@@ -298,6 +300,8 @@ class DiligenceWorkflowResult:
 
 class WorkflowState(TypedDict, total=False):
     request: WorkflowRequest
+    questions: tuple[DiligenceQuestion, ...]
+    question_evidence: tuple[QuestionEvidence, ...]
     corpus: VdrCorpus
     documents: tuple[VdrDocument, ...]
     index: InMemoryDiligenceIndex

@@ -5,6 +5,13 @@
   const sessionKey = "deallens.session";
   const viewKey = "deallens.view";
   const uploadingDeals = new Set();
+  const analyzingDeals = new Set();
+  const questionWorkstreams = {
+    financial: "Financial",
+    commercial: "Commercial",
+    legal_contractual: "Legal",
+    operational: "Operational",
+  };
   let viewRevision = 0;
   let openingDeal = false;
   const loginView = document.querySelector("#login-view");
@@ -547,23 +554,21 @@
     const analyzedIds = new Set(analyzedDocuments.map((item) => item.document_id));
     const currentRun = uploaded && analyzedIds.size === readyUploads.length
       && readyUploads.every((item) => analyzedIds.has(item.document_id));
-    const demoWorkspace = documents.length === 0 && state.run?.source === "demo";
     const uploading = uploadingDeals.has(dealId);
-    const canStartBundledDemo = !uploading && documents.length === 0 && !state.run;
-    let action = '<button class="button button-primary" type="button" data-route-target="documents">Open documents</button>';
+    const analyzing = analyzingDeals.has(dealId);
+    const canUseDemo = !uploading && documents.length === 0;
+    let action = "";
     if (uploading) {
       action = '<button class="button button-primary" type="button" disabled>Uploading documents…</button>';
-    } else if (currentRun && state.run.review_required) {
+    } else if ((currentRun || canUseDemo) && state.run?.review_required) {
       action = '<button class="button button-primary" type="button" data-route-target="review">Open review queue</button>';
-    } else if (currentRun && state.run.report_available) {
+    } else if ((currentRun || canUseDemo) && state.run?.report_available) {
       action = '<button class="button button-primary" type="button" data-route-target="report">Open report</button>';
-    } else if (hasUploads) {
-      action = '<button class="button button-primary" type="button" data-run-source="uploaded">Run analysis</button>';
-    } else if (demoWorkspace) {
-      action = '<button class="button button-primary" type="button" data-run-source="demo">Run demo analysis</button>';
+    } else if (!hasUploads) {
+      action = '<button class="button button-primary" type="button" data-route-target="documents">Open documents</button>';
     }
-    const bundledDemo = canStartBundledDemo
-      ? '<details class="panel"><summary>Try the bundled demo</summary><p>Run a separate example with 25 synthetic deal documents.</p><button class="button button-secondary" type="button" data-run-source="demo">Run demo analysis</button></details>'
+    const questionForm = !uploading && (hasUploads || canUseDemo)
+      ? renderQuestionForm(hasUploads ? "uploaded" : "demo", analyzing)
       : "";
     const sourceNames = uploaded ? (state.run.source_documents || []).map((item) =>
       `<li>${escapeHtml(item.filename)}</li>`).join("") : "";
@@ -576,44 +581,97 @@
             ${progress("Specialist investigation", state.run.finding_count > 0, `${state.run.finding_count} findings`) }
             ${progress("Human review", !state.run.review_required, state.run.review_required ? "Open the review queue" : "Complete")}
           </div>${sourceNames ? `<details><summary>Files used in this run</summary><ul>${sourceNames}</ul></details>` : ""}
+          ${renderQuestionResults(state.run.question_results || [])}
           ${[...(state.run.errors || []), ...(state.run.warnings || [])].map((item) => `<p class="muted">${escapeHtml(item)}</p>`).join("")}</section>`
       : empty("◎", hasUploads ? "Ready for analysis" : "No analysis yet",
           hasUploads ? "Run diligence using the documents already in this workspace." : "Add documents to start an uploaded analysis.");
     pageContent.innerHTML = `<div class="page-heading"><div><h2>Diligence workflow</h2><p>Traceable processing from evidence to human-reviewed report.</p></div>
-      ${action}</div>${body}${bundledDemo}`;
+      ${action}</div>${state.run ? body + questionForm : questionForm + body}`;
     pageContent.querySelector("[data-route-target]")?.addEventListener("click", (event) => route(event.currentTarget.dataset.routeTarget));
-    pageContent.querySelectorAll("[data-run-source]").forEach((button) => button.addEventListener("click", startRun));
+    pageContent.querySelector("#diligence-questions")?.addEventListener("submit", startRun);
+  }
+
+  function renderQuestionForm(source, analyzing) {
+    const fields = Object.entries(questionWorkstreams).map(([workstream, label]) => {
+      const previous = (state.run?.questions || []).filter((item) => item.workstream === workstream)
+        .map((item) => item.text).join("\n");
+      return `<label>${label} questions<textarea name="${workstream}" rows="4">${escapeHtml(previous)}</textarea></label>`;
+    }).join("");
+    return `<form id="diligence-questions" class="panel" data-source="${source}">
+      <h3>Diligence questions</h3>
+      <p>Enter one question per line in the relevant workstream. Leave any workstream blank.</p>
+      ${source === "demo" ? '<p>This run uses the bundled synthetic data room. Open Documents to use your own files.</p>' : ""}
+      ${state.run ? "<p>Starting a new analysis creates a separate run with its own review.</p>" : ""}
+      <fieldset ${analyzing ? "disabled" : ""}>
+        <div class="field-grid">${fields}</div>
+        <p class="form-error" role="alert" hidden></p>
+        <button class="button button-primary" type="submit">${analyzing ? "Analyzing…" : source === "demo" ? "Run demo analysis" : state.run ? "Run new analysis" : "Run analysis"}</button>
+      </fieldset>
+    </form>`;
+  }
+
+  function renderQuestionResults(results) {
+    if (!results.length) return "";
+    return `<section class="question-results"><h3>Evidence by question</h3>
+      <p>Open a question to inspect the retrieved excerpts and source locations.</p>
+      ${results.map((result) => `<details>
+        <summary><strong>${escapeHtml(questionWorkstreams[result.workstream])}</strong> · ${escapeHtml(result.text)} · ${result.matches.length} matches</summary>
+        ${result.warnings.map((warning) => `<p class="muted">${escapeHtml(warning)}</p>`).join("")}
+        ${result.matches.map((match) => `<blockquote><strong>${escapeHtml(match.filename)}</strong>
+          <small>${escapeHtml(match.locator)}</small><p>${escapeHtml(match.excerpt)}</p></blockquote>`).join("")}
+      </details>`).join("")}</section>`;
   }
 
   async function startRun(event) {
-    const button = event.currentTarget;
-    const controls = [...pageContent.querySelectorAll("[data-run-source]")];
-    controls.forEach((control) => { control.disabled = true; });
+    event.preventDefault();
+    const form = event.currentTarget;
+    const dealId = state.deal.deal_id;
+    if (analyzingDeals.has(dealId)) return;
+    const fields = new FormData(form);
+    const questions = Object.keys(questionWorkstreams).flatMap((workstream) =>
+      String(fields.get(workstream) || "").split("\n").map((line) => line.trim()).filter(Boolean)
+        .map((text) => ({ workstream, text })));
+    const error = form.querySelector(".form-error");
+    const message = !questions.length ? "Add at least one diligence question." :
+      questions.some(({ text }) => [...text].length > 500) ? "Keep each question to 500 characters or fewer." : "";
+    error.hidden = !message;
+    error.textContent = message;
+    if (message) return;
+    form.querySelector("fieldset").disabled = true;
+    analyzingDeals.add(dealId);
+    let completed = false;
     try {
-      await runAnalysis(button.dataset.runSource, state.deal.deal_id);
+      completed = await runAnalysis(form.dataset.source, dealId, questions);
     } finally {
-      controls.forEach((control) => { control.disabled = false; });
+      analyzingDeals.delete(dealId);
+      form.querySelector("fieldset").disabled = false;
+      const activeForm = pageContent.querySelector("#diligence-questions");
+      if (state.deal?.deal_id === dealId && document.querySelector('[data-route="analysis"].is-active')
+        && (completed || (activeForm && activeForm !== form))) void renderAnalysis();
     }
   }
 
-  async function runAnalysis(source, dealId) {
-    const revision = viewRevision;
+  async function runAnalysis(source, dealId, questions) {
     const token = state.token;
     const pending = document.createElement("div");
     pending.innerHTML = loading(source === "uploaded"
       ? "Analyzing files from this workspace…" : "Analyzing the bundled synthetic data room…");
     pageContent.append(pending);
     try {
-      const run = await api(`/pilot/deals/${dealId}/runs?source=${source}`, { method: "POST" });
-      if (state.deal?.deal_id !== dealId || state.token !== token) return;
+      const run = await api(`/pilot/deals/${dealId}/runs?source=${source}`, {
+        method: "POST",
+        body: JSON.stringify({ questions }),
+      });
+      if (state.deal?.deal_id !== dealId || state.token !== token) return false;
       state.run = run;
       state.reviewHistory = null;
       state.report = null;
       toast(run.review_required ? "Analysis is ready for human review." :
         run.status === "failed" ? "The analysis could not finish." : "Analysis finished.", run.status === "failed");
-      if (revision === viewRevision) route("analysis");
+      return true;
     } catch (failure) {
       toast(failure.message, true);
+      return false;
     } finally {
       pending.remove();
     }

@@ -14,8 +14,10 @@ from ma_due_diligence.domain import ReviewActionType, Severity
 from ma_due_diligence.errors import IndexingError, VdrIngestionError
 from ma_due_diligence.retrieval.embedding import DeterministicHashEmbedder
 from ma_due_diligence.retrieval.index import InMemoryDiligenceIndex
-from ma_due_diligence.retrieval.models import RetrievalFilters
+from ma_due_diligence.retrieval.models import DiligenceEvidenceResult, RetrievalFilters
 from ma_due_diligence.retrieval.service import HybridDiligenceRetriever
+from ma_due_diligence.specialists.models import QuestionEvidence
+from ma_due_diligence.specialists.plans import PLANS_BY_WORKSTREAM
 from ma_due_diligence.vdr.ingestion import manifest_from_json
 from ma_due_diligence.vdr.models import IngestionRequest
 from ma_due_diligence.workflow_final.financial import run_uploaded_financial_diligence
@@ -138,6 +140,29 @@ class WorkflowNodes:
         retriever = HybridDiligenceRetriever(
             state["index"], ingestion_issues=state["corpus"].issues
         )
+        if "questions" in state:
+            question_evidence: list[QuestionEvidence] = []
+            unique: dict[str, DiligenceEvidenceResult] = {}
+            for question in state["questions"]:
+                plan = PLANS_BY_WORKSTREAM[question.workstream]
+                result = retriever.retrieve(
+                    question.text,
+                    filters=RetrievalFilters(request.run_id, workstreams=plan.workstreams),
+                    top_k=plan.top_k_per_query,
+                )
+                question_evidence.append(QuestionEvidence(question.workstream, result))
+                unique.update((match.chunk_id, match) for match in result.results)
+            return self._update(
+                question_evidence=tuple(question_evidence),
+                retrieved_evidence=tuple(unique.values()),
+                trace=self._trace(
+                    state,
+                    "retrieve_core_evidence",
+                    WorkflowStatus.ANALYZING,
+                    started,
+                    f"Searched {len(question_evidence)} questions and retrieved {len(unique)} unique chunks.",
+                ),
+            )
         response = retriever.retrieve(
             "revenue EBITDA customer concentration change of control debt supplier working capital",
             filters=RetrievalFilters(request.run_id),
@@ -198,6 +223,7 @@ class WorkflowNodes:
                 documents=state["documents"],
                 financial_findings=state["financial"].findings,
                 use_demo_rules=state["request"].manifest_path is not None,
+                question_evidence=state.get("question_evidence"),
             )
         except Exception as error:  # coordinator is an isolation boundary
             return self._fail(
