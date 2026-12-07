@@ -42,6 +42,7 @@ from ma_due_diligence.specialists.investigation import (
 from ma_due_diligence.specialists.models import (
     AgentError,
     CoordinatorResult,
+    QuestionEvidence,
     SpecialistContext,
     SpecialistResult,
 )
@@ -76,6 +77,7 @@ class SpecialistCoordinator:
         existing_findings: tuple[DiligenceFinding, ...] = (),
         financial_findings: tuple[FinancialFindingOutput, ...] = (),
         use_demo_rules: bool = True,
+        question_evidence: tuple[QuestionEvidence, ...] | None = None,
     ) -> CoordinatorResult:
         evidence_by_agent: dict[str, tuple[DiligenceEvidenceResult, ...]] = {}
         warning_by_agent: dict[str, tuple[RetrievalWarning, ...]] = {}
@@ -86,19 +88,29 @@ class SpecialistCoordinator:
             warnings: list[RetrievalWarning] = []
             try:
                 plan = analyzer.retrieval_plan
-                queries = plan.queries
-                if not use_demo_rules and plan is COMMERCIAL_PLAN:
-                    queries = ("largest customer share of revenue concentration", *queries[1:])
-                for query in queries:
-                    response = self._retriever.retrieve(
-                        query,
-                        filters=RetrievalFilters(
-                            engagement.engagement_id,
-                            document_types=analyzer.retrieval_plan.document_types,
-                            workstreams=analyzer.retrieval_plan.workstreams,
-                        ),
-                        top_k=analyzer.retrieval_plan.top_k_per_query,
+                if question_evidence is not None:
+                    responses = (
+                        item.response
+                        for item in question_evidence
+                        if item.workstream in plan.workstreams
                     )
+                else:
+                    queries = plan.queries
+                    if not use_demo_rules and plan is COMMERCIAL_PLAN:
+                        queries = ("largest customer share of revenue concentration", *queries[1:])
+                    responses = (
+                        self._retriever.retrieve(
+                            query,
+                            filters=RetrievalFilters(
+                                engagement.engagement_id,
+                                document_types=plan.document_types,
+                                workstreams=plan.workstreams,
+                            ),
+                            top_k=plan.top_k_per_query,
+                        )
+                        for query in queries
+                    )
+                for response in responses:
                     for result in response.results:
                         collected[result.chunk_id] = result
                         all_results[result.chunk_id] = result

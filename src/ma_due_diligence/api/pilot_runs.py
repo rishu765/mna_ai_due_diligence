@@ -32,7 +32,7 @@ from ma_due_diligence.specialists.fixtures import (
     build_specialist_engagement,
     create_specialist_fixture_vdr,
 )
-from ma_due_diligence.specialists.models import AttributedFinding
+from ma_due_diligence.specialists.models import AttributedFinding, DiligenceQuestion
 from ma_due_diligence.workflow_final import (
     HumanReviewSubmission,
     WorkflowApplication,
@@ -43,6 +43,7 @@ from ma_due_diligence.workflow_final.models import (
     ReviewPolicy,
     WorkflowState,
     WorkflowStatus,
+    citation_from_evidence,
 )
 
 from .pilot_documents import PilotDocumentProcessingService
@@ -62,7 +63,9 @@ class PilotRunService:
         self._documents = documents
         self._fixture_directories: dict[str, TemporaryDirectory[str]] = {}
 
-    def start_demo_run(self, *, deal_id: str, actor_id: str) -> WorkflowState:
+    def start_demo_run(
+        self, *, deal_id: str, actor_id: str, questions: tuple[DiligenceQuestion, ...]
+    ) -> WorkflowState:
         deal = self._database.get_deal(deal_id)
         if deal is None:
             raise KeyError(f"deal not found: {deal_id}")
@@ -87,11 +90,14 @@ class PilotRunService:
         state = self._application.start(
             WorkflowRequest(run_id, engagement, manifest),
             thread_id=run_id,
+            questions=questions,
         )
         self._save_started_run(state, deal_id=deal_id, actor_id=actor_id)
         return state
 
-    def start_uploaded_run(self, *, deal_id: str, actor_id: str) -> WorkflowState:
+    def start_uploaded_run(
+        self, *, deal_id: str, actor_id: str, questions: tuple[DiligenceQuestion, ...]
+    ) -> WorkflowState:
         deal = self._database.get_deal(deal_id)
         if deal is None:
             raise KeyError(f"deal not found: {deal_id}")
@@ -124,6 +130,7 @@ class PilotRunService:
             WorkflowRequest(run_id, engagement, None, ReviewPolicy.ALWAYS),
             thread_id=run_id,
             uploaded_corpus=corpus,
+            questions=questions,
         )
         self._save_started_run(state, deal_id=deal_id, actor_id=actor_id)
         return state
@@ -283,6 +290,7 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
         }
     request = state.get("review_request")
     workflow_request = state.get("request")
+    document_names = {item.document_id: item.filename for item in state.get("documents", ())}
     return {
         "run_id": run_id,
         "source": None
@@ -291,6 +299,26 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
         "source_documents": [
             {"document_id": item.document_id, "filename": item.filename}
             for item in state.get("documents", ())
+        ],
+        "questions": [
+            {"workstream": item.workstream.value, "text": item.text}
+            for item in state.get("questions", ())
+        ],
+        "question_results": [
+            {
+                "workstream": item.workstream.value,
+                "text": item.response.query,
+                "matches": [
+                    {
+                        "filename": document_names.get(match.document_id, match.document_id),
+                        "locator": citation_from_evidence(match.evidence).locator,
+                        "excerpt": match.text,
+                    }
+                    for match in item.response.results
+                ],
+                "warnings": [warning.message for warning in item.response.warnings],
+            }
+            for item in state.get("question_evidence", ())
         ],
         "status": state.get("status", WorkflowStatus.CREATED).value,
         "document_count": len(state.get("documents", ())),

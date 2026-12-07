@@ -21,9 +21,17 @@ from ma_due_diligence.api.pilot_runtime import PilotApplicationRuntime
 from ma_due_diligence.persistence import PilotDatabase, PilotDealRecord
 from ma_due_diligence.security import DealRole
 from ma_due_diligence.security.service import PilotAuthService
+from ma_due_diligence.specialists.plans import ALL_PLANS
 from ma_due_diligence.workflow_final import WorkflowApplication, build_workflow
 
 _NOW = datetime(2026, 10, 25, 12, 0, tzinfo=UTC)
+_DEMO_QUESTIONS = {
+    "questions": [
+        {"workstream": plan.workstreams[0].value, "text": query}
+        for plan in ALL_PLANS
+        for query in plan.queries
+    ]
+}
 
 
 def _setup(tmp_path: Path, role: DealRole) -> tuple[TestClient, str, PilotDatabase]:
@@ -199,7 +207,14 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
             b"Audited financial statements\nEBITDA | FY2025 GBP 999 million",
         )
         run_path = f"/pilot/deals/{deal_id}/runs"
-        empty = client.post(f"{run_path}?source=uploaded", headers=headers)
+        questions = {
+            "questions": [
+                {"workstream": "legal_contractual", "text": "Does Spruce Shops require consent?"},
+                {"workstream": "financial", "text": "What was FY2025 EBITDA?"},
+                *[{"workstream": "operational", "text": f"🐙{index}"} for index in range(16)],
+            ]
+        }
+        empty = client.post(f"{run_path}?source=uploaded", headers=headers, json=questions)
         assert empty.status_code == 409
         assert "Upload at least one" in empty.json()["detail"]
 
@@ -215,7 +230,20 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
             b"Customer agreement - Spruce Shops\n"
             b"Section 7 Change of control. Spruce Shops consent is required before a change of control.",
         )
-        response = client.post(f"{run_path}?source=uploaded", headers=headers)
+        invalid_payloads: tuple[object, ...] = (
+            None,
+            {"questions": []},
+            {"questions": [{"workstream": "financial", "text": "  "}]},
+            {"questions": [{"workstream": "tax", "text": "What taxes are outstanding?"}]},
+        )
+        for invalid in invalid_payloads:
+            assert (
+                client.post(
+                    f"{run_path}?source=uploaded", headers=headers, json=invalid
+                ).status_code
+                == 422
+            )
+        response = client.post(f"{run_path}?source=uploaded", headers=headers, json=questions)
         assert response.status_code == 201, response.text
         run = response.json()
         assert run["source"] == "uploaded"
@@ -226,6 +254,17 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
         assert run["financial"]["adjusted_ebitda"] is None
         assert run["financial"]["normalized_nwc"] is None
         assert run["financial"]["adjusted_net_debt"] is None
+        assert run["questions"] == questions["questions"]
+        assert [item["text"] for item in run["question_results"]] == [
+            item["text"] for item in questions["questions"]
+        ]
+        legal_result, financial_result, *unmatched = run["question_results"]
+        assert any("Spruce Shops consent" in match["excerpt"] for match in legal_result["matches"])
+        assert all(
+            match["filename"] == "spruce_customer_contract.txt" for match in legal_result["matches"]
+        )
+        assert any("GBP 7.5 million" in match["excerpt"] for match in financial_result["matches"])
+        assert all(not item["matches"] and item["warnings"] for item in unmatched)
         assert any(
             "Spruce Shops" in evidence["source_text"] and evidence["document_id"] == legal_id
             for finding in run["findings"]
@@ -254,6 +293,10 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
         assert report.status_code == 200, report.text
         persisted = runtime.runs.state(deal_id=deal_id, run_id=run["run_id"])
         assert "uploaded data room" in persisted["report"].limitations[0]
+        assert (
+            client.get(status_path, headers=headers).json()["question_results"]
+            == run["question_results"]
+        )
     finally:
         runtime.close()
 
@@ -301,7 +344,9 @@ def test_latest_run_is_rehydrated_after_application_restart(
             },
         )
         deal_id = str(created.json()["deal_id"])
-        paused = first_client.post(f"/pilot/deals/{deal_id}/runs", headers=headers)
+        paused = first_client.post(
+            f"/pilot/deals/{deal_id}/runs", headers=headers, json=_DEMO_QUESTIONS
+        )
         assert paused.status_code == 201
         run_id = str(paused.json()["run_id"])
     finally:
@@ -333,7 +378,7 @@ def test_reviewer_can_run_review_and_retrieve_report_through_pilot_api(tmp_path:
 
     assert client.get("/pilot/deals/deal-a/runs/latest", headers=headers).status_code == 204
 
-    started = client.post("/pilot/deals/deal-a/runs", headers=headers)
+    started = client.post("/pilot/deals/deal-a/runs", headers=headers, json=_DEMO_QUESTIONS)
     assert started.status_code == 201
     paused = started.json()
     assert paused["status"] == "review_required"
@@ -416,7 +461,7 @@ def test_reviewer_can_run_review_and_retrieve_report_through_pilot_api(tmp_path:
 def test_review_rejects_partial_finding_disposition_without_history(tmp_path: Path) -> None:
     client, token, _ = _setup(tmp_path, DealRole.REVIEWER)
     headers = _headers(token)
-    paused = client.post("/pilot/deals/deal-a/runs", headers=headers).json()
+    paused = client.post("/pilot/deals/deal-a/runs", headers=headers, json=_DEMO_QUESTIONS).json()
 
     response = client.post(
         f"/pilot/deals/deal-a/runs/{paused['run_id']}/review",
@@ -448,7 +493,7 @@ def test_edit_reject_severity_and_information_request_events_are_retained(
 ) -> None:
     client, token, _ = _setup(tmp_path, DealRole.REVIEWER)
     headers = _headers(token)
-    paused = client.post("/pilot/deals/deal-a/runs", headers=headers).json()
+    paused = client.post("/pilot/deals/deal-a/runs", headers=headers, json=_DEMO_QUESTIONS).json()
     actions = [
         ("reject_finding", {}),
         ("change_severity", {"severity": "medium"}),
@@ -509,7 +554,7 @@ def test_edit_reject_severity_and_information_request_events_are_retained(
 def test_analyst_can_run_analysis_but_cannot_submit_review(tmp_path: Path) -> None:
     client, token, _ = _setup(tmp_path, DealRole.ANALYST)
     headers = _headers(token)
-    started = client.post("/pilot/deals/deal-a/runs", headers=headers)
+    started = client.post("/pilot/deals/deal-a/runs", headers=headers, json=_DEMO_QUESTIONS)
     run_id = str(started.json()["run_id"])
 
     review = client.post(
@@ -536,7 +581,7 @@ def test_controlled_ai_draft_requires_explicit_human_use_and_retains_provenance(
 ) -> None:
     client, token, database = _setup(tmp_path, DealRole.REVIEWER)
     headers = _headers(token)
-    paused = client.post("/pilot/deals/deal-a/runs", headers=headers).json()
+    paused = client.post("/pilot/deals/deal-a/runs", headers=headers, json=_DEMO_QUESTIONS).json()
     first_finding = paused["findings"][0]
 
     policy = client.get("/pilot/deals/deal-a/ai-policy", headers=headers)
@@ -616,7 +661,7 @@ def test_controlled_ai_draft_requires_explicit_human_use_and_retains_provenance(
 def test_ai_draft_from_another_finding_cannot_be_attached(tmp_path: Path) -> None:
     client, token, _ = _setup(tmp_path, DealRole.REVIEWER)
     headers = _headers(token)
-    paused = client.post("/pilot/deals/deal-a/runs", headers=headers).json()
+    paused = client.post("/pilot/deals/deal-a/runs", headers=headers, json=_DEMO_QUESTIONS).json()
     draft = client.post(
         f"/pilot/deals/deal-a/runs/{paused['run_id']}/ai-drafts/findings/{paused['findings'][0]['finding_id']}",
         headers=headers,
@@ -658,7 +703,7 @@ def test_ai_draft_from_another_finding_cannot_be_attached(tmp_path: Path) -> Non
 def test_released_report_and_workbook_exports_match_application_state(tmp_path: Path) -> None:
     client, token, database = _setup(tmp_path, DealRole.REVIEWER)
     headers = _headers(token)
-    paused = client.post("/pilot/deals/deal-a/runs", headers=headers).json()
+    paused = client.post("/pilot/deals/deal-a/runs", headers=headers, json=_DEMO_QUESTIONS).json()
     decisions = [
         {
             "subject_type": "finding",
@@ -762,7 +807,7 @@ def test_released_report_and_workbook_exports_match_application_state(tmp_path: 
 def test_exports_fail_closed_before_release_and_across_deals(tmp_path: Path) -> None:
     client, token, _ = _setup(tmp_path, DealRole.REVIEWER)
     headers = _headers(token)
-    paused = client.post("/pilot/deals/deal-a/runs", headers=headers).json()
+    paused = client.post("/pilot/deals/deal-a/runs", headers=headers, json=_DEMO_QUESTIONS).json()
     path = f"/pilot/deals/deal-a/runs/{paused['run_id']}/exports/report.pdf"
 
     assert client.get(path, headers=headers).status_code == 409

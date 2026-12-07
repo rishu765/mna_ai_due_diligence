@@ -110,6 +110,13 @@ input:focus, select:focus, textarea:focus { border-color: var(--green); box-shad
 .evidence { padding: 0 15px 15px 115px; }
 .evidence blockquote { margin: 10px 0; padding: 12px; border-left: 2px solid var(--line); background: #f7f8f5; color: #45514e; font-size: 13px; line-height: 1.55; }
 .review-list { display: grid; gap: 8px; margin: 16px 0; }
+#diligence-questions fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.question-results { margin-top: 24px; }
+.question-results details { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.question-results summary { cursor: pointer; }
+.question-results blockquote { margin: 12px 0 0; padding: 12px; border-left: 3px solid var(--green); background: var(--green-soft); }
+.question-results blockquote small { display: block; margin: 4px 0; }
+.question-results blockquote p { white-space: pre-wrap; }
 .document-list { display: grid; gap: 10px; }
 .document-row { display: flex; align-items: start; justify-content: space-between; gap: 18px; padding: 18px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
 .document-row h3 { margin: 0 0 6px; font-size: 15px; overflow-wrap: anywhere; }

@@ -76,3 +76,4 @@ OPERATIONAL_PLAN = RetrievalPlan(
 )
 
 ALL_PLANS = (FINANCIAL_PLAN, COMMERCIAL_PLAN, LEGAL_PLAN, OPERATIONAL_PLAN)
+PLANS_BY_WORKSTREAM = {workstream: plan for plan in ALL_PLANS for workstream in plan.workstreams}

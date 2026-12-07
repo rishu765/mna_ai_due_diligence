@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from ma_due_diligence.domain import ReviewActionType, Severity
+from ma_due_diligence.domain import DiligenceWorkstream, ReviewActionType, Severity
 from ma_due_diligence.persistence.models import DealStatus
 from ma_due_diligence.security.models import DealRole
+from ma_due_diligence.specialists.plans import PLANS_BY_WORKSTREAM
 
 
 class PilotLoginRequest(BaseModel):
@@ -67,6 +69,31 @@ class EquitySearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(min_length=1, max_length=500)
+
+
+class PilotDiligenceQuestionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    workstream: DiligenceWorkstream
+    text: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=500, pattern=r"^[^\r\n]+$"
+        ),
+    ]
+
+    @field_validator("workstream")
+    @classmethod
+    def supported_workstream(cls, value: DiligenceWorkstream) -> DiligenceWorkstream:
+        if value not in PLANS_BY_WORKSTREAM:
+            raise ValueError("Choose Financial, Commercial, Legal, or Operational.")
+        return value
+
+
+class PilotStartRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    questions: tuple[PilotDiligenceQuestionRequest, ...] = Field(min_length=1)
 
 
 class EquityScenarioRequest(BaseModel):

@@ -30,6 +30,7 @@ from ma_due_diligence.security import (
     PilotHttpSecurityPolicy,
 )
 from ma_due_diligence.security.service import PilotAuthService
+from ma_due_diligence.specialists.models import DiligenceQuestion
 from ma_due_diligence.workflow_final import HumanReviewSubmission, ReviewDecision
 from ma_due_diligence.workflow_final.models import WorkflowState, WorkflowStatus
 
@@ -66,6 +67,7 @@ from .pilot_schemas import (
     PilotLoginResponse,
     PilotPrincipalResponse,
     PilotReviewSubmissionRequest,
+    PilotStartRunRequest,
 )
 from .schemas import ReportResponse
 
@@ -487,6 +489,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         deal_id: str,
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
         source: Literal["demo", "uploaded"] = "demo",
+        request: PilotStartRunRequest | None = None,
     ) -> dict[str, object]:
         runs = _runs_or_503(context)
         try:
@@ -494,8 +497,16 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             deal = context.database.get_deal(deal_id)
             if deal is not None and deal.transaction_type == "equity_research":
                 raise HTTPException(status_code=409, detail="use the equity research workflow")
+            if request is None:
+                raise HTTPException(status_code=422, detail="Add at least one diligence question.")
             start = runs.start_uploaded_run if source == "uploaded" else runs.start_demo_run
-            state = start(deal_id=deal_id, actor_id=authenticated.user_id)
+            state = start(
+                deal_id=deal_id,
+                actor_id=authenticated.user_id,
+                questions=tuple(
+                    DiligenceQuestion(item.workstream, item.text) for item in request.questions
+                ),
+            )
         except AuthorizationError as error:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="deal not found"
