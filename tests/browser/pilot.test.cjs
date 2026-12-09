@@ -94,6 +94,32 @@ test("refresh and browser history preserve navigation until sign-out", { timeout
   assert.equal(await page.evaluate(() => sessionStorage.getItem("deallens.session")), null);
 });
 
+test("a reviewer can preview and publish deal-specific rule versions", { timeout: 60_000 }, async (t) => {
+  const page = await openNewDeal(t);
+  await nav(page, "rules").click();
+  await heading(page, "Deal rules").waitFor();
+  await page.getByLabel("Threshold").fill("25");
+  await button(page, "Add rule").click();
+  const card = page.locator("[data-rule-index]").last();
+  await card.getByLabel("Rule name").fill("Adjusted EBITDA floor");
+  await card.getByLabel("Metric").selectOption("adjusted_ebitda");
+  await card.getByLabel("Comparison").selectOption("lt");
+  await card.getByLabel("Threshold").fill("10");
+  await button(page, "Preview changes").click();
+  await heading(page, "Preview changes").waitFor();
+  await page.getByText("Run analysis to preview outcomes against deal evidence.").waitFor();
+  await button(page, "Publish rules").click();
+  await page.getByText("Published version 1 · USD", { exact: true }).waitFor();
+  await page.reload();
+  await heading(page, "Adjusted EBITDA floor").waitFor();
+  await page.locator("[data-rule-index]").last().getByLabel("Rule status").selectOption("false");
+  await page.locator("[data-rule-index]").first().getByRole("button", { name: "Remove rule" }).click();
+  await button(page, "Publish rules").click();
+  await page.getByText("Published version 2 · USD", { exact: true }).waitFor();
+  assert.equal(await page.locator("[data-rule-index]").count(), 1);
+  assert.equal(await page.getByLabel("Rule status").inputValue(), "false");
+});
+
 test("uploaded evidence feeds analysis and three decisions release the report", { timeout: 60_000 }, async (t) => {
   const page = await openNewDeal(t);
   await nav(page, "documents").click();

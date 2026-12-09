@@ -34,6 +34,7 @@ _ANALYST_PERMISSIONS = frozenset(
 )
 _REVIEWER_PERMISSIONS = _ANALYST_PERMISSIONS | {
     Permission.REVIEW_DECIDE,
+    Permission.RULES_WRITE,
     Permission.REPORT_RELEASE,
 }
 

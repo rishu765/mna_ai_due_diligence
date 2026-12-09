@@ -12,6 +12,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 
+from ma_due_diligence.deal_rules import DealRulePolicy
 from ma_due_diligence.specialists.models import DiligenceQuestion
 from ma_due_diligence.vdr.models import VdrCorpus
 from ma_due_diligence.workflow_final.checkpointing import TrustedLocalSerializer
@@ -108,6 +109,7 @@ class WorkflowApplication:
         uploaded_corpus: VdrCorpus | None = None,
         questions: tuple[DiligenceQuestion, ...] | None = None,
         rerun_baseline: RerunBaseline | None = None,
+        rule_policy: DealRulePolicy | None = None,
     ) -> WorkflowState:
         initial: WorkflowState = {
             "request": request,
@@ -126,6 +128,8 @@ class WorkflowApplication:
             initial["questions"] = questions
         if rerun_baseline is not None:
             initial["rerun_baseline"] = rerun_baseline
+        if rule_policy is not None:
+            initial["rule_policy"] = rule_policy
         return cast(WorkflowState, self.graph.invoke(initial, config=_config(thread_id)))
 
     def resume(self, *, thread_id: str, submission: HumanReviewSubmission) -> WorkflowState:

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -101,6 +103,116 @@ def _setup(tmp_path: Path, role: DealRole) -> tuple[TestClient, str, PilotDataba
 
 def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def test_deal_rules_are_versioned_isolated_and_applied_to_findings(tmp_path: Path) -> None:
+    client, token, database = _setup(tmp_path, DealRole.REVIEWER)
+    headers = _headers(token)
+    path = "/pilot/deals/deal-a/rules"
+    default = client.get(path, headers=headers).json()
+    assert default["can_edit"] is True
+    assert default["version"] == 0
+    assert default["rules"][0]["conditions"][0]["threshold"] == "20"
+    other = database.get_deal("deal-a")
+    assert other is not None
+    database.create_deal(replace(other, deal_id="deal-b"))
+
+    custom = {
+        "rule_id": "ebitda-check",
+        "title": "EBITDA and net debt check",
+        "severity": "high",
+        "enabled": True,
+        "match": "all",
+        "conditions": [
+            {"metric": "reported_ebitda", "operator": "gt", "threshold": "13"},
+            {"metric": "adjusted_ebitda", "operator": "gte", "threshold": "15"},
+        ],
+    }
+    updated_default = default["rules"][0]
+    updated_default["conditions"][0]["threshold"] = "60"
+    first = {"expected_version": 0, "rules": [updated_default, custom]}
+    preview = client.post(f"{path}/preview", headers=headers, json=first).json()
+    assert preview["run_id"] is None
+    assert all(item["outcome"] == "unknown" for item in preview["proposed"])
+    assert client.put(path, headers=headers, json=first).json()["version"] == 1
+    assert client.put(path, headers=headers, json=first).status_code == 409
+    assert database.deal_rule_policy("deal-b").version == 0
+    assert client.get("/pilot/deals/deal-b/rules", headers=headers).status_code == 404
+
+    run_path = "/pilot/deals/deal-a/runs"
+    response = client.post(run_path, headers=headers, json=_DEMO_QUESTIONS)
+    assert response.status_code == 201, response.text
+    run = response.json()
+    assert run["rule_policy"]["version"] == 1
+    assert any(item["title"] == custom["title"] and item["evidence"] for item in run["findings"])
+    assert all(item["title"] != "High customer concentration" for item in run["findings"])
+    assert Decimal(run["financial"]["largest_customer_percent"]) == Decimal("42")
+    decisions = [
+        {
+            "subject_type": "finding",
+            "subject_id": item["finding_id"],
+            "action": "approve_finding",
+            "rationale": "Reviewed supporting evidence.",
+        }
+        for item in run["findings"]
+    ] + [
+        {
+            "subject_type": "conflict",
+            "subject_id": item["conflict_id"],
+            "action": "resolve_conflict",
+            "rationale": "Selected the direct evidence.",
+            "preferred_source_id": item["observation_fact_ids"][0],
+        }
+        for item in run["conflicts"]
+        if item["conflict_id"] in run["review_conflict_ids"]
+    ]
+    prior_run = f"{run_path}/{run['run_id']}"
+    reviewed = client.post(
+        f"{prior_run}/review",
+        headers=headers,
+        json={"rationale": "Completed review.", "decisions": decisions},
+    )
+    assert reviewed.status_code == 200, reviewed.text
+
+    altered = {**custom, "enabled": False}
+    second = {"expected_version": 1, "rules": [altered]}
+    preview = client.post(f"{path}/preview", headers=headers, json=second).json()
+    assert preview["run_id"] == run["run_id"]
+    assert preview["proposed"][0]["outcome"] == "disabled"
+    assert client.put(path, headers=headers, json=second).json()["version"] == 2
+    latest = client.get(f"{run_path}/{run['run_id']}", headers=headers).json()
+    assert latest["rule_policy"] == run["rule_policy"]
+    assert latest["rule_results"] == run["rule_results"]
+    report = client.get(f"{prior_run}/report", headers=headers).json()
+    assert report["rule_policy"]["version"] == 1
+    exported = client.get(f"{prior_run}/exports/workbook.xlsx", headers=headers)
+    assert exported.status_code == 200
+    workbook = load_workbook(BytesIO(exported.content))
+    assert workbook["Deal Rules"]["A2"].value == 1
+    rerun = client.post(run_path, headers=headers, json=_DEMO_QUESTIONS).json()
+    assert rerun["rule_policy"]["version"] == 2
+    assert all(item["title"] != custom["title"] for item in rerun["findings"])
+    assert (
+        len(
+            [
+                event
+                for event in database.list_audit_events("deal-a")
+                if event.action == "deal_rules.published"
+            ]
+        )
+        == 2
+    )
+
+
+def test_deal_analyst_can_read_rules_but_cannot_publish(tmp_path: Path) -> None:
+    client, token, _ = _setup(tmp_path, DealRole.ANALYST)
+    headers = _headers(token)
+    path = "/pilot/deals/deal-a/rules"
+    assert client.get(path, headers=headers).json()["can_edit"] is False
+    assert (
+        client.put(path, headers=headers, json={"expected_version": 0, "rules": []}).status_code
+        == 403
+    )
 
 
 def test_packaged_ui_is_served_with_accessible_sign_in(tmp_path: Path) -> None:

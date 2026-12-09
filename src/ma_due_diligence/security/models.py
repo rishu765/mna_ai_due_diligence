@@ -41,6 +41,7 @@ class Permission(StrEnum):
     ANALYSIS_RUN = "analysis_run"
     FINDING_DRAFT = "finding_draft"
     REVIEW_DECIDE = "review_decide"
+    RULES_WRITE = "rules_write"
     REPORT_RELEASE = "report_release"
     DEAL_ADMIN = "deal_admin"
 

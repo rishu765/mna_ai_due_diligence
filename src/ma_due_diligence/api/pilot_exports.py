@@ -17,6 +17,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
+from ma_due_diligence.deal_rules import describe_conditions
 from ma_due_diligence.persistence import PilotDealRecord, PilotReviewEvent
 from ma_due_diligence.specialists.models import AttributedFinding
 from ma_due_diligence.workflow_final.models import (
@@ -79,6 +80,16 @@ def build_reviewed_report_pdf(
     writer.key_value(
         "Adjusted net debt", _money(summary.adjusted_net_debt, summary.currency, summary.unit)
     )
+    policy = state.get("rule_policy")
+    if policy is not None and policy.version > 0:
+        writer.heading(f"Deal rules, version {policy.version}", level=1)
+        results = {item.rule_id: item.outcome.value for item in state.get("rule_results", ())}
+        for rule in policy.rules:
+            writer.paragraph(
+                f"{rule.title} ({results.get(rule.rule_id, 'not evaluated')}): {describe_conditions(rule)}"
+            )
+        if not policy.rules:
+            writer.paragraph("The deal policy contained no configurable rules.")
 
     findings_by_id = {item.finding.finding_id: item for item in findings}
     for section in report.sections:
@@ -161,6 +172,30 @@ def build_reviewed_workbook(
     _reconciliation_sheet(workbook.create_sheet("Revenue Reconciliation"), financial)
     _review_history_sheet(workbook.create_sheet("Review History"), review_events)
     _limitations_sheet(workbook.create_sheet("Limitations"), report)
+    policy = state.get("rule_policy")
+    if policy is not None and policy.version > 0:
+        rules = workbook.create_sheet("Deal Rules")
+        results = {item.rule_id: item for item in state.get("rule_results", ())}
+        _table(
+            rules,
+            ("Version", "Rule", "Severity", "Enabled", "Conditions", "Outcome"),
+            [
+                (
+                    policy.version,
+                    rule.title,
+                    rule.severity.value,
+                    rule.enabled,
+                    describe_conditions(rule),
+                    results[rule.rule_id].outcome.value
+                    if rule.rule_id in results
+                    else "not evaluated",
+                )
+                for rule in policy.rules
+            ]
+            or [(policy.version, "No configurable rules", "", False, "", "")],
+            freeze="A2",
+            widths={2: 44, 5: 72},
+        )
     stream = BytesIO()
     workbook.save(stream)
     return GeneratedExport(
@@ -184,8 +219,6 @@ def _released_components(
     if financial is None:
         raise ValueError("reviewed exports require financial results")
     findings = tuple(item.finding for item in final_findings)
-    if not findings:
-        raise ValueError("reviewed exports require final findings")
     return report, financial, findings
 
 
@@ -747,6 +780,8 @@ def _table(
         sheet.append(row)
         fill = PatternFill("solid", fgColor=_PALE_BLUE if row_count % 2 == 0 else _WHITE)
         for cell in sheet[row_count]:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
             cell.fill = fill
             cell.alignment = Alignment(wrap_text=True, vertical="top")
             cell.border = Border(bottom=Side(style="hair", color=_LIGHT_GREY))

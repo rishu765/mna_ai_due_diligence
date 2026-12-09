@@ -75,7 +75,7 @@
     const equity = deal.transaction_type === "equity_research";
     const available = equity
       ? ["overview", "documents", "equity"]
-      : ["overview", "documents", "analysis", "findings", "financials", "review", "report"];
+      : ["overview", "documents", "analysis", "findings", "financials", "rules", "review", "report"];
     return available.includes(page) ? page : "overview";
   }
 
@@ -207,6 +207,7 @@
       analysis: renderAnalysis,
       findings: renderFindings,
       financials: renderFinancials,
+      rules: renderDealRules,
       review: renderReview,
       report: renderReport,
     };
@@ -235,7 +236,7 @@
     state.equityBrief = null;
     const equity = state.deal.transaction_type === "equity_research";
     document.querySelectorAll(".nav-item").forEach((item) => {
-      item.hidden = equity ? ["analysis", "findings", "financials", "review", "report"].includes(item.dataset.route) : item.dataset.route === "equity";
+      item.hidden = equity ? ["analysis", "findings", "financials", "rules", "review", "report"].includes(item.dataset.route) : item.dataset.route === "equity";
       if (item.dataset.route !== "deals") item.disabled = true;
     });
     if (!equity) {
@@ -582,6 +583,7 @@
             ${progress("Human review", !state.run.review_required, state.run.review_required ? "Open the review queue" : "Complete")}
           </div>${sourceNames ? `<details><summary>Files used in this run</summary><ul>${sourceNames}</ul></details>` : ""}
           ${renderRerunChanges(state.run.rerun)}
+          ${renderRunRules(state.run)}
           ${renderQuestionResults(state.run.question_results || [])}
           ${[...(state.run.errors || []), ...(state.run.warnings || [])].map((item) => `<p class="muted">${escapeHtml(item)}</p>`).join("")}</section>`
       : empty("◎", hasUploads ? "Ready for analysis" : "No analysis yet",
@@ -700,6 +702,148 @@
       <div class="page-heading"><div><h2>Evidence-linked findings</h2><p>Expand any finding to inspect its source excerpts and support status.</p></div>${state.run ? status(state.run.status) : ""}</div>
       ${state.run ? findingList(state.run.findings) : empty("!", "No findings yet", "Start an analysis run before reviewing findings.", "Open analysis", "analysis")}`;
     bindRouteButtons();
+  }
+
+  function renderRunRules(run) {
+    const policy = run.rule_policy;
+    if (!policy || policy.version === 0) return "";
+    const results = new Map((run.rule_results || []).map((item) => [item.rule_id, item]));
+    return `<details class="question-results"><summary>Deal rules · ${policy.version === 0 ? "Built-in defaults" : `Version ${policy.version}`}</summary>
+      <ul>${policy.rules.map((rule) => {
+        const result = results.get(rule.rule_id);
+        return `<li><strong>${escapeHtml(rule.title)}</strong>${result ? ` · ${escapeHtml(pretty(result.outcome))}<p>${escapeHtml(result.explanation)}</p>` : ""}</li>`;
+      }).join("") || "<li>No configurable rules were active.</li>"}</ul></details>`;
+  }
+
+  async function renderDealRules() {
+    const revision = viewRevision;
+    const deal = state.deal;
+    setHeading(`Deals / ${deal.name}`, "Rules & Methodology");
+    pageContent.innerHTML = loading("Loading deal rules…");
+    const path = `/pilot/deals/${deal.deal_id}/rules`;
+    let config;
+    try { config = await api(path); }
+    catch (failure) {
+      if (revision === viewRevision) pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+      return;
+    }
+    if (revision !== viewRevision) return;
+    const rules = config.rules;
+    const metric = (id) => config.metrics.find((item) => item.id === id);
+    const operator = (id) => config.operators.find((item) => item.id === id);
+    const select = (values, chosen) => values.map(({ id, label }) =>
+      `<option value="${escapeHtml(id)}" ${id === chosen ? "selected" : ""}>${escapeHtml(label)}</option>`).join("");
+    const ruleDescription = (rule) => rule.conditions.map((condition) => {
+      const definition = metric(condition.metric);
+      return `${definition.label} ${operator(condition.operator).label} ${condition.threshold || "…"} ${definition.unit}`;
+    }).join(rule.match === "all" ? " AND " : " OR ");
+    const newCondition = () => ({ metric: config.metrics[0].id, operator: "gte", threshold: "" });
+
+    function draw() {
+      const list = rules.map((rule, index) => `<article class="panel rule-card" data-rule-index="${index}">
+        <h3>${escapeHtml(rule.title || "New rule")}</h3>
+        <p class="rule-description">${escapeHtml(ruleDescription(rule))}</p>
+        ${config.can_edit ? `<div class="field-grid">
+          <label>Rule name<input data-rule-field="title" required maxlength="96" value="${escapeHtml(rule.title)}"></label>
+          <label>Finding severity<select data-rule-field="severity">${select(config.severities.map((id) => ({ id, label: pretty(id) })), rule.severity)}</select></label>
+          <label>Match conditions<select data-rule-field="match">${select([{ id: "all", label: "All (AND)" }, { id: "any", label: "Any (OR)" }], rule.match)}</select></label>
+          <label>Rule status<select data-rule-field="enabled"><option value="true" ${rule.enabled ? "selected" : ""}>Enabled</option><option value="false" ${!rule.enabled ? "selected" : ""}>Disabled</option></select></label>
+        </div>
+        ${rule.conditions.map((condition, row) => `<div class="rule-condition" data-condition-index="${row}">
+          <label>Metric<select data-condition-field="metric">${select(config.metrics, condition.metric)}</select></label>
+          <label>Comparison<select data-condition-field="operator">${select(config.operators, condition.operator)}</select></label>
+          <label>Threshold<input type="number" inputmode="decimal" step="any" required data-condition-field="threshold" value="${escapeHtml(condition.threshold)}"><small class="rule-unit">${escapeHtml(metric(condition.metric).unit)}</small></label>
+          <button type="button" class="button button-secondary" data-rule-action="remove-condition" ${rule.conditions.length === 1 ? "disabled" : ""}>Remove condition</button>
+        </div>`).join("")}
+        <div class="rule-buttons">
+          <button type="button" class="button button-secondary" data-rule-action="add-condition" ${rule.conditions.length >= 8 ? "disabled" : ""}>Add condition</button>
+          <button type="button" class="button button-secondary" data-rule-action="remove-rule">Remove rule</button>
+        </div>` : `<p>${rule.enabled ? "Enabled" : "Disabled"} · ${escapeHtml(pretty(rule.severity))} severity</p>`}
+      </article>`).join("");
+      pageContent.innerHTML = `<div class="page-heading"><div><h2>Deal rules</h2>
+        <p>${config.version ? `Published version ${config.version}` : "Built-in defaults"} · ${escapeHtml(deal.reporting_currency)}</p></div></div>
+        <form id="deal-rule-form">
+          ${list || '<section class="panel"><p>No configurable rules.</p></section>'}
+          ${config.can_edit ? `<section class="panel"><div class="rule-buttons">
+            <button class="button button-secondary" type="button" data-rule-action="add-rule" ${rules.length >= 40 ? "disabled" : ""}>Add rule</button>
+            <button class="button button-secondary" type="button" data-rule-action="preview">Preview changes</button>
+            <button class="button button-primary" type="submit">Publish rules</button></div>
+            <p class="muted">Published rules apply to future runs of this deal. Core calculations, evidence and review controls apply to every run.</p>
+            <p class="form-error" role="alert" hidden></p><div class="rule-preview" aria-live="polite"></div></section>` : ""}
+        </form>`;
+      if (!config.can_edit) return;
+      const form = pageContent.querySelector("#deal-rule-form");
+      form.addEventListener("input", (event) => {
+        const field = event.target;
+        const card = field.closest("[data-rule-index]");
+        if (!card) return;
+        const rule = rules[Number(card.dataset.ruleIndex)];
+        const row = field.closest("[data-condition-index]");
+        if (field.dataset.ruleField) {
+          const name = field.dataset.ruleField;
+          rule[name] = name === "enabled" ? field.value === "true" : field.value;
+          card.querySelector("h3").textContent = rule.title || "New rule";
+        } else if (row && field.dataset.conditionField) {
+          const condition = rule.conditions[Number(row.dataset.conditionIndex)];
+          condition[field.dataset.conditionField] = field.value;
+          row.querySelector(".rule-unit").textContent = metric(condition.metric).unit;
+        }
+        card.querySelector(".rule-description").textContent = ruleDescription(rule);
+        form.querySelector(".rule-preview").textContent = "";
+      });
+      form.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-rule-action]");
+        if (!button) return;
+        const action = button.dataset.ruleAction;
+        if (action === "preview") {
+          if (form.reportValidity()) void save(form, true);
+          return;
+        }
+        const card = button.closest("[data-rule-index]");
+        const index = card ? Number(card.dataset.ruleIndex) : -1;
+        if (action === "add-rule") rules.push({
+          rule_id: `rule-${crypto.randomUUID()}`, title: "", severity: "medium",
+          enabled: true, match: "all", conditions: [newCondition()],
+        });
+        if (action === "remove-rule") rules.splice(index, 1);
+        if (action === "add-condition") rules[index].conditions.push(newCondition());
+        if (action === "remove-condition") rules[index].conditions.splice(Number(button.closest("[data-condition-index]").dataset.conditionIndex), 1);
+        draw();
+      });
+      form.addEventListener("submit", (event) => { event.preventDefault(); void save(form, false); });
+    }
+
+    async function save(form, preview) {
+      const error = form.querySelector(".form-error");
+      error.hidden = true;
+      const controls = [...form.querySelectorAll("button:enabled, input:enabled, select:enabled")];
+      controls.forEach((control) => { control.disabled = true; });
+      try {
+        const result = await api(preview ? `${path}/preview` : path, {
+          method: preview ? "POST" : "PUT",
+          body: JSON.stringify({ expected_version: config.version, rules }),
+        });
+        if (revision !== viewRevision) return;
+        if (preview) {
+          const old = new Map(result.current.map((item) => [item.rule_id, item]));
+          const ids = new Set(result.proposed.map((item) => item.rule_id));
+          const rows = result.proposed.map((item) => `<li><strong>${escapeHtml(rules.find((rule) => rule.rule_id === item.rule_id).title)}</strong>
+            · ${escapeHtml(pretty(old.get(item.rule_id)?.outcome || "new rule"))} → ${escapeHtml(pretty(item.outcome))}
+            <p>${escapeHtml(item.explanation)}</p></li>`);
+          const removed = config.publishedRules.filter((rule) => !ids.has(rule.rule_id));
+          for (const rule of removed) rows.push(`<li>${escapeHtml(rule.title)} · Removed from future runs</li>`);
+          form.querySelector(".rule-preview").innerHTML = `<h3>Preview changes</h3><p>${result.run_id ? "Evaluated against the latest run’s evidence." : "Run analysis to preview outcomes against deal evidence."}</p><ul>${rows.join("")}</ul>`;
+        } else {
+          toast(`Published rule version ${result.version}.`);
+          void renderDealRules();
+        }
+      } catch (failure) {
+        if (revision === viewRevision) { error.textContent = failure.message; error.hidden = false; }
+      } finally { controls.forEach((control) => { control.disabled = false; }); }
+    }
+
+    config.publishedRules = structuredClone(rules);
+    draw();
   }
 
   async function renderFinancials() {
@@ -1106,6 +1250,7 @@
         ${stat("Review actions", state.run.review_action_count)}
       </section>
       <section class="panel report-document">
+        ${renderRunRules(state.report)}
         <article class="report-section"><h3>Financial summary</h3><div class="financial-grid">${financialValue("Reported EBITDA", reportMoney(financial.reported_ebitda, financial))}${financialValue("Accepted adjustments", reportMoney(financial.accepted_adjustments, financial))}${financialValue("Diligence-adjusted EBITDA", reportMoney(financial.diligence_adjusted_ebitda, financial))}${financialValue("Largest customer", financial.customer_concentration_percent == null ? "Unknown" : `${financial.customer_concentration_percent}%`)}${financialValue("Normalized NWC", reportMoney(financial.normalized_nwc, financial))}${financialValue("Adjusted net debt", reportMoney(financial.adjusted_net_debt, financial))}</div></article>
         ${report.sections.map((section) => `<article class="report-section"><h3>${escapeHtml(section.title)}</h3><p>${escapeHtml(section.narrative)}</p>${section.findings.map((finding, index) => `<details class="report-finding"><summary><strong>${index + 1}. ${escapeHtml(finding.title)}</strong><span class="severity severity-${escapeHtml(finding.severity)}">${escapeHtml(finding.severity)}</span></summary><p>${escapeHtml(finding.narrative)}</p><p><strong>Support:</strong> ${escapeHtml(pretty(finding.support_status))} · <strong>Review:</strong> ${escapeHtml(pretty(reviewedFindings[finding.finding_id]?.analyst_review_status || "not recorded"))}${finding.uncertainty ? ` · <strong>Uncertainty:</strong> ${escapeHtml(finding.uncertainty)}` : ""}</p><div class="report-citations">${finding.citations.map((citation) => `<blockquote><strong>${escapeHtml(citation.evidence_id)}</strong> · ${escapeHtml(citation.document_id || "External source")} · ${escapeHtml(citation.locator)}${citation.source_excerpt ? `<br>${escapeHtml(citation.source_excerpt)}` : ""}</blockquote>`).join("")}</div></details>`).join("")}<p><strong>${section.findings.length}</strong> findings · <strong>${section.request_ids.length}</strong> requests</p></article>`).join("")}
         <article class="report-section"><h3>Limitations</h3>${report.limitations.map((item) => `<p>• ${escapeHtml(item)}</p>`).join("")}</article>

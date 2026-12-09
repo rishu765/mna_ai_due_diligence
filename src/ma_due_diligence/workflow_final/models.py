@@ -11,6 +11,7 @@ from typing import NotRequired
 
 from typing_extensions import TypedDict
 
+from ma_due_diligence.deal_rules import DealRulePolicy, RuleInput, RuleMetric, RuleResult
 from ma_due_diligence.domain import (
     DiligenceEngagement,
     EvidenceReference,
@@ -309,6 +310,9 @@ class WorkflowState(TypedDict, total=False):
     finding_snapshots: tuple[FindingSnapshot, ...]
     finding_changes: tuple[tuple[str, FindingKey], ...]
     carried_approvals: dict[str, HumanReviewAction]
+    rule_policy: DealRulePolicy
+    rule_inputs: dict[RuleMetric, RuleInput]
+    rule_results: tuple[RuleResult, ...]
     corpus: VdrCorpus
     documents: tuple[VdrDocument, ...]
     index: InMemoryDiligenceIndex
