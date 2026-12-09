@@ -44,14 +44,17 @@ class RuleConditionRequest(BaseModel):
         return RuleCondition(self.metric, self.operator, self.threshold)
 
 
-class DealRuleRequest(BaseModel):
+class DealRuleFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    rule_id: str = Field(pattern=r"^[a-z][a-z0-9-]{0,63}$")
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=96)]
     severity: Severity
     enabled: bool
     match: RuleMatch
     conditions: tuple[RuleConditionRequest, ...] = Field(min_length=1, max_length=8)
+
+
+class DealRuleRequest(DealRuleFields):
+    rule_id: str = Field(pattern=r"^[a-z][a-z0-9-]{0,63}$")
 
     def rule(self) -> DealRule:
         return DealRule(

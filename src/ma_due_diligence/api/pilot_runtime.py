@@ -17,6 +17,7 @@ from ma_due_diligence.persistence import (
 from ma_due_diligence.security import http_security_policy_from_environment
 from ma_due_diligence.security.service import PilotAuthService
 
+from .model_assistance import StructuredModel
 from .pilot_ai import controlled_ai_from_environment
 from .pilot_app import PilotApiContext, create_pilot_app
 from .pilot_documents import PilotDocumentProcessingService, UploadPolicy
@@ -24,7 +25,9 @@ from .pilot_runs import PilotRunService
 
 
 class PilotApplicationRuntime:
-    def __init__(self, data_directory: Path | None = None) -> None:
+    def __init__(
+        self, data_directory: Path | None = None, *, model_assistance: StructuredModel | None = None
+    ) -> None:
         self.data_directory = (
             data_directory or Path(os.environ.get("MADD_PILOT_DATA_DIR", "pilot-data"))
         ).resolve()
@@ -61,6 +64,7 @@ class PilotApplicationRuntime:
                 self.documents,
                 self.ai,
                 http_security_policy_from_environment(),
+                model_assistance=model_assistance,
             )
         )
         self._bootstrap_administrator()

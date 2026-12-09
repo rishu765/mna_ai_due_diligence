@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from pytest import MonkeyPatch
 
+from ma_due_diligence.api.model_assistance import StructuredModel, StructuredModelRequest
 from ma_due_diligence.api.pilot_ai import (
     AiProviderPolicy,
     ControlledAiDraftService,
@@ -38,7 +39,9 @@ _DEMO_QUESTIONS = {
 }
 
 
-def _setup(tmp_path: Path, role: DealRole) -> tuple[TestClient, str, PilotDatabase]:
+def _setup(
+    tmp_path: Path, role: DealRole, *, model_assistance: StructuredModel | None = None
+) -> tuple[TestClient, str, PilotDatabase]:
     database = PilotDatabase(tmp_path / "pilot.sqlite3")
     database.initialize()
     deal = PilotDealRecord(
@@ -93,7 +96,11 @@ def _setup(tmp_path: Path, role: DealRole) -> tuple[TestClient, str, PilotDataba
             training_use=False,
         ),
     )
-    client = TestClient(create_pilot_app(PilotApiContext(database, auth, runs, ai=ai)))
+    client = TestClient(
+        create_pilot_app(
+            PilotApiContext(database, auth, runs, ai=ai, model_assistance=model_assistance)
+        )
+    )
     login = client.post(
         "/pilot/auth/login",
         json={"email": member.email, "password": "member password long enough"},
@@ -103,6 +110,135 @@ def _setup(tmp_path: Path, role: DealRole) -> tuple[TestClient, str, PilotDataba
 
 def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+class FakeStructuredModel:
+    def __init__(self) -> None:
+        self.calls: list[StructuredModelRequest] = []
+        self.output: object = None
+
+    def generate(self, request: StructuredModelRequest) -> object:
+        self.calls.append(request)
+        return self.output
+
+
+def test_question_answer_validates_only_the_selected_questions_sources(tmp_path: Path) -> None:
+    model = FakeStructuredModel()
+    client, token, database = _setup(tmp_path, DealRole.REVIEWER, model_assistance=model)
+    headers = _headers(token)
+    path = "/pilot/deals/deal-a"
+    assert client.get(f"{path}/assistance", headers=headers).json() == {"configured": True}
+    run = client.post(
+        f"{path}/runs",
+        headers=headers,
+        json={
+            "questions": [
+                {"workstream": "legal_contractual", "text": "change of control consent"},
+                {"workstream": "operational", "text": "🐙"},
+            ]
+        },
+    ).json()
+    base = f"{path}/runs/{run['run_id']}/questions"
+    assert client.post(f"{base}/1/answer", headers=headers).json() == {
+        "status": "insufficient",
+        "points": [],
+    }
+    assert not model.calls
+    source = run["question_results"][0]["matches"][0]
+    quote = source["excerpt"][:70].strip()
+    model.output = {
+        "status": "answered",
+        "points": [
+            {
+                "text": "A source discusses change of control.",
+                "citations": [{"source_id": "S1", "quote": quote}],
+            }
+        ],
+    }
+    answer = client.post(f"{base}/0/answer", headers=headers)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["points"][0]["citations"] == [
+        {
+            "source_id": "S1",
+            "quote": quote,
+            "filename": source["filename"],
+            "locator": source["locator"],
+        }
+    ]
+    assert model.calls[-1].context["question"] == "change of control consent"
+    assert model.calls[-1].task == "question_answer"
+    model.output = {
+        "status": "answered",
+        "points": [
+            {
+                "text": "Forged citation.",
+                "citations": [{"source_id": "S1", "quote": "No such passage exists."}],
+            }
+        ],
+    }
+    assert client.post(f"{base}/0/answer", headers=headers).status_code == 502
+    assert client.post(f"{base}/-1/answer", headers=headers).status_code == 404
+    assert (
+        client.post(
+            f"/pilot/deals/other/runs/{run['run_id']}/questions/0/answer", headers=headers
+        ).status_code
+        == 404
+    )
+    assert database.list_review_events("deal-a", run["run_id"]) == ()
+
+
+def test_model_rule_changes_are_validated_drafts_until_explicitly_published(tmp_path: Path) -> None:
+    model = FakeStructuredModel()
+    client, token, database = _setup(tmp_path, DealRole.REVIEWER, model_assistance=model)
+    headers = _headers(token)
+    path = "/pilot/deals/deal-a/rules"
+    original = client.get(path, headers=headers).json()
+    assert original["can_suggest"] is True
+    current = original["rules"][0]
+    replacement = {key: value for key, value in current.items() if key != "rule_id"}
+    replacement["conditions"] = [{"metric": "customer_share", "operator": "gte", "threshold": "25"}]
+    form = {"expected_version": 0, "rules": [current], "instruction": "Flag concentration at 25%."}
+    model.output = {
+        "operation": "update",
+        "target_rule_id": current["rule_id"],
+        "rule": replacement,
+        "message": "Raise the threshold.",
+    }
+    suggestion = client.post(f"{path}/suggest", headers=headers, json=form)
+    assert suggestion.status_code == 200, suggestion.text
+    updated = suggestion.json()["rules"]
+    assert updated[0]["conditions"][0]["threshold"] == "25"
+    assert database.deal_rule_policy("deal-a").version == 0
+    assert model.calls[-1].task == "rule_change"
+    assert set(model.calls[-1].context) == {"instruction", "rules", "catalog"}
+
+    model.output = {
+        "operation": "add",
+        "target_rule_id": None,
+        "rule": replacement,
+        "message": "Add one new rule.",
+    }
+    addition = client.post(f"{path}/suggest", headers=headers, json=form).json()["rules"]
+    assert addition[0] == current
+    assert len(addition) == 2 and addition[1]["rule_id"].startswith("rule-")
+    model.output = {
+        "operation": "remove",
+        "target_rule_id": "other-deals-rule",
+        "rule": None,
+        "message": "Remove.",
+    }
+    assert client.post(f"{path}/suggest", headers=headers, json=form).status_code == 502
+    model.output = {
+        "operation": "remove",
+        "target_rule_id": current["rule_id"],
+        "rule": None,
+        "message": "Remove.",
+    }
+    assert client.post(f"{path}/suggest", headers=headers, json=form).json()["rules"] == []
+    published = client.put(path, headers=headers, json={"expected_version": 0, "rules": updated})
+    assert published.status_code == 200
+    assert published.json()["version"] == 1
+    assert client.post(f"{path}/suggest", headers=headers, json=form).status_code == 409
 
 
 def test_deal_rules_are_versioned_isolated_and_applied_to_findings(tmp_path: Path) -> None:

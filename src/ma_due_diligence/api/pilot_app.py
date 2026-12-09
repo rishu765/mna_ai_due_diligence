@@ -47,6 +47,13 @@ from .equity_research import (
     ResearchSearchPayload,
     brief_markdown,
 )
+from .model_assistance import (
+    ModelAssistanceError,
+    RuleSuggestionRequest,
+    StructuredModel,
+    draft_question_answer,
+    suggest_rule_change,
+)
 from .pilot_ai import (
     AiBudgetError,
     AiOutputValidationError,
@@ -93,6 +100,7 @@ class PilotApiContext:
     documents: PilotDocumentProcessingService | None = None
     ai: ControlledAiDraftService | None = None
     http_security: PilotHttpSecurityPolicy = field(default_factory=PilotHttpSecurityPolicy)
+    model_assistance: StructuredModel | None = None
 
 
 def create_pilot_app(context: PilotApiContext) -> FastAPI:
@@ -379,6 +387,50 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             raise HTTPException(status_code=404, detail="diligence deal not found")
         return deal
 
+    def require_rule_editor(deal_id: str, authenticated: AuthPrincipal) -> None:
+        try:
+            context.auth.require_permission(authenticated, deal_id, Permission.RULES_WRITE)
+        except AuthorizationError as error:
+            raise HTTPException(
+                status_code=403, detail="rule editing is restricted to reviewers and administrators"
+            ) from error
+
+    def available_model() -> StructuredModel:
+        if context.model_assistance is None:
+            raise HTTPException(status_code=503, detail="Model assistance is awaiting a provider.")
+        return context.model_assistance
+
+    @app.get("/pilot/deals/{deal_id}/assistance")
+    def get_assistance_status(
+        deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
+    ) -> dict[str, bool]:
+        rule_workspace(deal_id, authenticated)
+        return {"configured": context.model_assistance is not None}
+
+    @app.post("/pilot/deals/{deal_id}/runs/{run_id}/questions/{question_index}/answer")
+    def answer_question(
+        deal_id: str,
+        run_id: str,
+        question_index: int,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> dict[str, object]:
+        rule_workspace(deal_id, authenticated)
+        try:
+            state = _runs_or_503(context).state(deal_id=deal_id, run_id=run_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="run not found") from error
+        questions = state.get("question_evidence", ())
+        if not 0 <= question_index < len(questions):
+            raise HTTPException(status_code=404, detail="question not found")
+        try:
+            return draft_question_answer(
+                available_model(),
+                questions[question_index],
+                {item.document_id: item.filename for item in state.get("documents", ())},
+            )
+        except ModelAssistanceError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+
     @app.get("/pilot/deals/{deal_id}/rules")
     def get_deal_rules(
         deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
@@ -393,7 +445,25 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             **policy_payload(context.database.deal_rule_policy(deal_id)),
             **rule_catalog(deal.reporting_currency),
             "can_edit": can_edit,
+            "can_suggest": can_edit and context.model_assistance is not None,
         }
+
+    @app.post("/pilot/deals/{deal_id}/rules/suggest")
+    def suggest_deal_rules(
+        deal_id: str,
+        payload: RuleSuggestionRequest,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> dict[str, object]:
+        deal = rule_workspace(deal_id, authenticated)
+        require_rule_editor(deal_id, authenticated)
+        if context.database.deal_rule_policy(deal_id).version != payload.expected_version:
+            raise HTTPException(
+                status_code=409, detail="The rules were updated. Reload before requesting a draft."
+            )
+        try:
+            return suggest_rule_change(available_model(), payload, deal.reporting_currency)
+        except ModelAssistanceError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
 
     @app.post("/pilot/deals/{deal_id}/rules/preview")
     def preview_deal_rules(
@@ -402,12 +472,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
     ) -> dict[str, object]:
         rule_workspace(deal_id, authenticated)
-        try:
-            context.auth.require_permission(authenticated, deal_id, Permission.RULES_WRITE)
-        except AuthorizationError as error:
-            raise HTTPException(
-                status_code=403, detail="rule editing is restricted to reviewers and administrators"
-            ) from error
+        require_rule_editor(deal_id, authenticated)
         latest = _runs_or_503(context).latest_state(deal_id=deal_id)
         active = context.database.deal_rule_policy(deal_id)
         if active.version != payload.expected_version:
@@ -432,12 +497,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
     ) -> dict[str, object]:
         rule_workspace(deal_id, authenticated)
-        try:
-            context.auth.require_permission(authenticated, deal_id, Permission.RULES_WRITE)
-        except AuthorizationError as error:
-            raise HTTPException(
-                status_code=403, detail="rule editing is restricted to reviewers and administrators"
-            ) from error
+        require_rule_editor(deal_id, authenticated)
         rules = tuple(item.rule() for item in payload.rules)
         try:
             policy = context.database.publish_deal_rules(
