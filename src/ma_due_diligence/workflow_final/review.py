@@ -28,7 +28,10 @@ from ma_due_diligence.workflow_final.models import (
 
 
 def build_review_request(
-    coordinator: CoordinatorResult, policy: ReviewPolicy
+    coordinator: CoordinatorResult,
+    policy: ReviewPolicy,
+    *,
+    approved_ids: frozenset[str] = frozenset(),
 ) -> ReviewRequest | None:
     reasons: list[str] = []
     finding_ids: list[str] = []
@@ -36,6 +39,8 @@ def build_review_request(
     missing_ids: list[str] = []
     for item in coordinator.findings:
         finding = item.finding
+        if finding.finding_id in approved_ids:
+            continue
         uncertain_material = finding.severity in {Severity.HIGH, Severity.CRITICAL} and (
             finding.support_status in {SupportStatus.CONFLICTING, SupportStatus.UNVERIFIED}
             or finding.materiality.qualitative

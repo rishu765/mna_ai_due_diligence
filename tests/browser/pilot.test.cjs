@@ -125,12 +125,12 @@ test("uploaded evidence feeds analysis and three decisions release the report", 
   await heading(page, "Evidence by question").waitFor();
   await page.reload();
   await heading(page, "Evidence by question").waitFor();
-  const legalQuestion = page.locator(".question-results details").filter({
+  const legalQuestion = page.locator("#question-evidence details").filter({
     hasText: "Does Spruce Shops require consent?",
   });
   await legalQuestion.locator("summary").click();
   await legalQuestion.getByText("spruce_customer_contract.txt", { exact: true }).first().waitFor();
-  await page.locator(".question-results summary").filter({ hasText: "What does Section 7 say?" }).waitFor();
+  await page.locator("#question-evidence summary").filter({ hasText: "What does Section 7 say?" }).waitFor();
   await nav(page, "findings").click();
   const citedConsent = page.locator("details.finding").filter({
     has: page.locator("blockquote").filter({ hasText: "Spruce Shops consent is required" }),
@@ -168,12 +168,25 @@ test("uploaded evidence feeds analysis and three decisions release the report", 
   await nav(page, "analysis").click();
   const oldRun = await page.getByRole("heading", { name: /^Run [0-9a-f]{8}$/ }).textContent();
   assert.equal(await page.getByLabel("Financial questions").inputValue(), "What is FY2025 EBITDA?");
-  await page.getByLabel("Financial questions").fill("What revenue was reported in FY2025?");
-  await page.getByLabel("Legal questions").clear();
+  await page.getByLabel("Financial questions").fill("What is FY2025 EBITDA?\nWhat revenue was reported in FY2025?");
+  await page.getByLabel("Legal questions").fill("Does Spruce Shops require consent?");
+  const rerunResponse = page.waitForResponse((response) =>
+    response.url().includes("/runs?source=uploaded") && response.request().method() === "POST",
+  );
   await button(page, "Run new analysis").click();
-  await page.locator(".question-results summary").filter({
+  const rerun = await (await rerunResponse).json();
+  assert.ok(rerun.carried_approvals.length > 0);
+  assert.ok(rerun.carried_approvals.every((approval) => approval.run_id === rerun.rerun.previous_run_id));
+  await page.locator("#question-evidence summary").filter({
     hasText: "What revenue was reported in FY2025?",
   }).waitFor();
   assert.notEqual(await page.getByRole("heading", { name: /^Run [0-9a-f]{8}$/ }).textContent(), oldRun);
-  assert.equal(await page.locator(".question-results summary").count(), 1);
+  assert.equal(await page.locator("#question-evidence summary").count(), 3);
+  await heading(page, "What changed since the last run?").waitFor();
+  await page.getByText("1 question searched · 2 reused · 1 removed", { exact: true }).waitFor();
+  const [previousReport] = await Promise.all([
+    page.waitForEvent("download"),
+    button(page, "Download previous report").click(),
+  ]);
+  assert.equal(await previousReport.failure(), null);
 });

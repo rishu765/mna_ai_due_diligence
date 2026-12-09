@@ -45,6 +45,7 @@ from ma_due_diligence.workflow_final.models import (
     WorkflowStatus,
     citation_from_evidence,
 )
+from ma_due_diligence.workflow_final.rerun import RerunBaseline, chunk_keys, finding_snapshots
 
 from .pilot_documents import PilotDocumentProcessingService
 
@@ -91,6 +92,7 @@ class PilotRunService:
             WorkflowRequest(run_id, engagement, manifest),
             thread_id=run_id,
             questions=questions,
+            rerun_baseline=self._rerun_baseline(deal_id, demo=True),
         )
         self._save_started_run(state, deal_id=deal_id, actor_id=actor_id)
         return state
@@ -131,9 +133,45 @@ class PilotRunService:
             thread_id=run_id,
             uploaded_corpus=corpus,
             questions=questions,
+            rerun_baseline=self._rerun_baseline(deal_id, demo=False),
         )
         self._save_started_run(state, deal_id=deal_id, actor_id=actor_id)
         return state
+
+    def _rerun_baseline(self, deal_id: str, *, demo: bool) -> RerunBaseline | None:
+        record = self._database.get_latest_run(deal_id)
+        if record is None:
+            return None
+        run_id = record.run_id
+        state = self._application.state(thread_id=run_id)
+        request = state.get("request")
+        corpus = state.get("corpus")
+        coordinator = state.get("specialist_result")
+        if request is None or corpus is None or coordinator is None:
+            return None
+        if (request.manifest_path is not None) != demo:
+            return None
+        approvals = {}
+        if "report" in state:
+            approvals = dict(state.get("carried_approvals", {}))
+            approvals.update(
+                (action.subject_id, action)
+                for action in state.get("review_actions", ())
+                if action.action is ReviewActionType.APPROVE_FINDING
+            )
+        snapshots = state.get("finding_snapshots")
+        if snapshots is None:
+            snapshots = finding_snapshots(coordinator.findings, corpus, demo=demo)
+        return RerunBaseline(
+            run_id=run_id,
+            report_available="report" in state,
+            retrieval_signature=state.get("retrieval_signature"),
+            chunks=chunk_keys(corpus, demo=demo),
+            questions=state.get("questions", ()),
+            evidence=state.get("question_evidence", ()),
+            findings=snapshots,
+            approvals=approvals,
+        )
 
     def _save_started_run(self, state: WorkflowState, *, deal_id: str, actor_id: str) -> None:
         request = state["request"]
@@ -290,6 +328,16 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
         }
     request = state.get("review_request")
     workflow_request = state.get("request")
+    baseline = state.get("rerun_baseline")
+    questions = state.get("questions", ())
+    active_questions = set(questions)
+    reused_questions = set(state.get("reused_questions", ()))
+    carried = state.get("carried_approvals", {})
+    removed_questions = (
+        ()
+        if baseline is None
+        else tuple(item for item in baseline.questions if item not in active_questions)
+    )
     document_names = {item.document_id: item.filename for item in state.get("documents", ())}
     return {
         "run_id": run_id,
@@ -301,13 +349,14 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
             for item in state.get("documents", ())
         ],
         "questions": [
-            {"workstream": item.workstream.value, "text": item.text}
-            for item in state.get("questions", ())
+            {"workstream": item.workstream.value, "text": item.text} for item in questions
         ],
         "question_results": [
             {
                 "workstream": item.workstream.value,
                 "text": item.response.query,
+                "reused": DiligenceQuestion(item.workstream, item.response.query)
+                in reused_questions,
                 "matches": [
                     {
                         "filename": document_names.get(match.document_id, match.document_id),
@@ -319,6 +368,34 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
                 "warnings": [warning.message for warning in item.response.warnings],
             }
             for item in state.get("question_evidence", ())
+        ],
+        "rerun": None
+        if baseline is None
+        else {
+            "previous_run_id": baseline.run_id,
+            "previous_report_available": baseline.report_available,
+            "searched_count": len(state.get("question_evidence", ()))
+            - len(state.get("reused_questions", ())),
+            "reused_count": len(state.get("reused_questions", ())),
+            "removed_questions": [
+                {"workstream": item.workstream.value, "text": item.text}
+                for item in removed_questions
+            ],
+            "finding_changes": [
+                {"change": change, "workstream": key[0], "title": key[3]}
+                for change, key in state.get("finding_changes", ())
+            ],
+        },
+        "carried_approvals": [
+            {
+                "finding_id": finding_id,
+                "run_id": action.engagement_id,
+                "action_id": action.action_id,
+                "reviewer": action.reviewer,
+                "recorded_at": action.occurred_at.isoformat(),
+                "rationale": action.rationale,
+            }
+            for finding_id, action in carried.items()
         ],
         "status": state.get("status", WorkflowStatus.CREATED).value,
         "document_count": len(state.get("documents", ())),
@@ -333,7 +410,7 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
         "errors": [item.message for item in state.get("errors", ())],
         "financial": financial_payload,
         "report_available": state.get("report") is not None,
-        "review_action_count": len(state.get("review_actions", ())),
+        "review_action_count": len(state.get("review_actions", ())) + len(carried),
     }
 
 

@@ -581,6 +581,7 @@
             ${progress("Specialist investigation", state.run.finding_count > 0, `${state.run.finding_count} findings`) }
             ${progress("Human review", !state.run.review_required, state.run.review_required ? "Open the review queue" : "Complete")}
           </div>${sourceNames ? `<details><summary>Files used in this run</summary><ul>${sourceNames}</ul></details>` : ""}
+          ${renderRerunChanges(state.run.rerun)}
           ${renderQuestionResults(state.run.question_results || [])}
           ${[...(state.run.errors || []), ...(state.run.warnings || [])].map((item) => `<p class="muted">${escapeHtml(item)}</p>`).join("")}</section>`
       : empty("◎", hasUploads ? "Ready for analysis" : "No analysis yet",
@@ -589,6 +590,8 @@
       ${action}</div>${state.run ? body + questionForm : questionForm + body}`;
     pageContent.querySelector("[data-route-target]")?.addEventListener("click", (event) => route(event.currentTarget.dataset.routeTarget));
     pageContent.querySelector("#diligence-questions")?.addEventListener("submit", startRun);
+    pageContent.querySelector("#previous-report")?.addEventListener("click", (event) =>
+      downloadExport("report.pdf", event.currentTarget, state.run.rerun.previous_run_id));
   }
 
   function renderQuestionForm(source, analyzing) {
@@ -601,7 +604,7 @@
       <h3>Diligence questions</h3>
       <p>Enter one question per line in the relevant workstream. Leave any workstream blank.</p>
       ${source === "demo" ? '<p>This run uses the bundled synthetic data room. Open Documents to use your own files.</p>' : ""}
-      ${state.run ? "<p>Starting a new analysis creates a separate run with its own review.</p>" : ""}
+      ${state.run ? "<p>A new run can reuse evidence for unchanged questions. You can compare its findings with the previous run.</p>" : ""}
       <fieldset ${analyzing ? "disabled" : ""}>
         <div class="field-grid">${fields}</div>
         <p class="form-error" role="alert" hidden></p>
@@ -610,12 +613,26 @@
     </form>`;
   }
 
+  function renderRerunChanges(rerun) {
+    if (!rerun) return "";
+    const removed = rerun.removed_questions.map((question) =>
+      `<li>${escapeHtml(questionWorkstreams[question.workstream])} · ${escapeHtml(question.text)}</li>`).join("");
+    const changes = rerun.finding_changes.map((finding) =>
+      `<li>${escapeHtml(pretty(finding.change))} · ${escapeHtml(finding.title)}</li>`).join("");
+    return `<section class="question-results"><h3>What changed since the last run?</h3>
+      <p>${rerun.searched_count} ${rerun.searched_count === 1 ? "question" : "questions"} searched · ${rerun.reused_count} reused · ${rerun.removed_questions.length} removed</p>
+      ${removed ? `<details><summary>Removed questions</summary><ul>${removed}</ul></details>` : ""}
+      ${changes ? `<details><summary>Finding changes</summary><ul>${changes}</ul></details>` : "<p>No finding changes.</p>"}
+      ${rerun.previous_report_available ? '<button type="button" class="button button-secondary" id="previous-report">Download previous report</button>' : ""}
+    </section>`;
+  }
+
   function renderQuestionResults(results) {
     if (!results.length) return "";
-    return `<section class="question-results"><h3>Evidence by question</h3>
+    return `<section class="question-results" id="question-evidence"><h3>Evidence by question</h3>
       <p>Open a question to inspect the retrieved excerpts and source locations.</p>
       ${results.map((result) => `<details>
-        <summary><strong>${escapeHtml(questionWorkstreams[result.workstream])}</strong> · ${escapeHtml(result.text)} · ${result.matches.length} matches</summary>
+        <summary><strong>${escapeHtml(questionWorkstreams[result.workstream])}</strong> · ${escapeHtml(result.text)} · ${result.matches.length} matches · ${result.reused ? "Reused evidence" : "New search"}</summary>
         ${result.warnings.map((warning) => `<p class="muted">${escapeHtml(warning)}</p>`).join("")}
         ${result.matches.map((match) => `<blockquote><strong>${escapeHtml(match.filename)}</strong>
           <small>${escapeHtml(match.locator)}</small><p>${escapeHtml(match.excerpt)}</p></blockquote>`).join("")}
@@ -774,10 +791,11 @@
       }));
       if (group.options.flat().some((item) => !item.text)) return null;
     }
-    const financialAndCommercial = run.findings.filter((item) => ["financial", "commercial"].includes(item.workstream));
-    const other = run.findings.filter((item) => !financialAndCommercial.includes(item));
+    const findings = pendingFindings(run);
+    const financialAndCommercial = findings.filter((item) => ["financial", "commercial"].includes(item.workstream));
+    const other = findings.filter((item) => !financialAndCommercial.includes(item));
     const findingGroups = groups.length === 2
-      ? [{ title: "Findings", findings: run.findings }]
+      ? [{ title: "Findings", findings }]
       : groups.length === 1
         ? [
           { title: "Financial and commercial findings", findings: financialAndCommercial },
@@ -788,7 +806,26 @@
           { title: "Legal findings", findings: other.filter((item) => item.workstream === "legal_contractual") },
           { title: "Operational and other findings", findings: other.filter((item) => item.workstream !== "legal_contractual") },
         ];
-    return [...findingGroups, ...groups];
+    const pendingGroups = run.carried_approvals?.length
+      ? findingGroups.filter((group) => group.findings.length)
+      : findingGroups;
+    return [...pendingGroups, ...groups];
+  }
+
+  function pendingFindings(run) {
+    const carried = new Set((run.carried_approvals || []).map((approval) => approval.finding_id));
+    return run.findings.filter((finding) => !carried.has(finding.finding_id));
+  }
+
+  function carriedReview(run) {
+    const approvals = run.carried_approvals || [];
+    if (!approvals.length) return "";
+    const findings = new Map(run.findings.map((finding) => [finding.finding_id, finding.title]));
+    return `<details class="panel"><summary>${approvals.length} approvals carried forward</summary><ul>${
+      approvals.map((approval) => `<li><strong>${escapeHtml(findings.get(approval.finding_id))}</strong> ·
+        ${escapeHtml(approval.reviewer)} · Run ${escapeHtml(approval.run_id.slice(-8))}
+        <p>${escapeHtml(approval.rationale)}</p></li>`).join("")
+    }</ul></details>`;
   }
 
   function groupedReviewForm(groups) {
@@ -806,11 +843,12 @@
           <label>Preferred evidence<select class="review-source" required><option value="">Choose which evidence set to use</option><option value="0">Evidence set A</option><option value="1">Evidence set B</option></select></label>`}
         ${rationale}
       </article>`).join("");
-    return `<section class="panel"><h3>Three review decisions</h3>
+    const three = groups.length === 3;
+    return `<section class="panel"><h3>${three ? "Three review decisions" : "Pending review decisions"}</h3>
       <p class="muted">Each decision applies to the batch or evidence shown in its section.</p>
       <form id="grouped-review-form" class="review-decision-list">
         ${cards}
-        <button class="button button-primary" type="submit">Record the three decisions</button>
+        <button class="button button-primary" type="submit">${three ? "Record the three decisions" : "Record pending decisions"}</button>
       </form>
       <details><summary>Individual exceptions</summary><p>Open the detailed form to override a single finding or conflict.</p><button class="button button-secondary" id="review-individually" type="button">Open detailed review</button></details></section>`;
   }
@@ -825,7 +863,7 @@
       const reason = card.querySelector(".review-rationale").value.trim();
       const action = card.querySelector("select").value;
       if (!action || !reason) {
-        toast("Choose a decision and enter a reason for each of the three sections.", true);
+        toast("Choose a decision and enter a reason for each section.", true);
         return;
       }
       reasons.push(`${group.title}: ${reason}`);
@@ -870,7 +908,7 @@
       state.aiPolicy = policy;
     }
     const required = state.run.review_required;
-    const findingDecisions = state.run.findings.map((finding) => `
+    const findingDecisions = pendingFindings(state.run).map((finding) => `
       <article class="review-decision" data-finding-id="${escapeHtml(finding.finding_id)}">
         <div class="review-decision-heading"><div><span class="severity severity-${escapeHtml(finding.severity)}">${escapeHtml(finding.severity)}</span><h3>${escapeHtml(finding.title)}</h3></div><small>${escapeHtml(pretty(finding.workstream))} · ${finding.evidence.length} evidence item(s)</small></div>
         <div class="review-fields">
@@ -888,11 +926,25 @@
       .filter((conflict) => state.run.review_conflict_ids.includes(conflict.conflict_id))
       .map((conflict) => `<article class="review-decision" data-conflict-id="${escapeHtml(conflict.conflict_id)}"><div class="review-decision-heading"><div><span class="severity">Conflict</span><h3>${escapeHtml(conflict.topic)}</h3></div><small>${escapeHtml(conflict.conflict_id)} · ${conflict.observation_fact_ids.length} source claims</small></div><div class="review-fields"><label>Preferred source<select class="review-source" required><option value="">Choose the controlling source</option>${conflict.observation_fact_ids.map((sourceId) => `<option value="${escapeHtml(sourceId)}">${escapeHtml(sourceId)}</option>`).join("")}</select></label></div><label>Resolution rationale<textarea class="review-rationale" rows="2" maxlength="2000" placeholder="Explain why this source should control final presentation." required></textarea></label></article>`).join("");
     const history = reviewHistory(state.reviewHistory.events);
+    if (required && state.run.rerun && !pendingFindings(state.run).length && !state.run.review_conflict_ids.length) {
+      const removed = state.run.rerun.finding_changes.filter((finding) => finding.change === "removed");
+      pageContent.innerHTML = `<div class="page-heading"><div><h2>Confirm rerun scope</h2>
+        <p>Review the updated scope and remaining information gaps before releasing this run.</p></div></div>
+        ${carriedReview(state.run)}
+        <section class="panel"><ul>${state.run.review_reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("")}</ul>
+        ${removed.length ? `<h3>Findings outside the current scope</h3><ul>${removed.map((finding) => `<li>${escapeHtml(finding.title)}</li>`).join("")}</ul>` : ""}
+        <label>Overall review comment<textarea id="review-overall-rationale" rows="3" maxlength="2000" required></textarea></label>
+        <button id="complete-review" class="button button-primary" type="button">Record scope review</button></section>
+        <section class="panel"><h3>Decision history</h3>${history}</section>`;
+      document.querySelector("#complete-review").addEventListener("click", completeReview);
+      return;
+    }
     const groups = required ? groupedReview(state.run) : null;
     if (groups && !detailed) {
       pageContent.innerHTML = `
         <div class="page-heading"><div><h2>Human review gate</h2><p>Review findings and choose which evidence controls the report.</p></div>${status(state.run.status)}</div>
         <details class="panel"><summary>Why review was requested</summary><ul>${state.run.review_reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("")}</ul></details>
+        ${carriedReview(state.run)}
         ${groupedReviewForm(groups)}
         <section class="panel"><h3>Decision history</h3>${history}</section>`;
       document.querySelector("#grouped-review-form").addEventListener("submit", (event) => completeGroupedReview(event, groups));
@@ -901,9 +953,10 @@
     }
     pageContent.innerHTML = `
       <div class="page-heading"><div><h2>Human review gate</h2><p>Material ambiguity must be explicitly dispositioned before report release.</p></div>${status(state.run.status)}</div>
-      ${groups ? '<button class="button button-secondary" id="review-as-groups" type="button">Back to three decisions</button>' : ""}
+      ${groups ? '<button class="button button-secondary" id="review-as-groups" type="button">Back to grouped review</button>' : ""}
+      ${carriedReview(state.run)}
       <section class="panel">
-        ${required ? `<div class="warning-box">${state.run.review_reasons.length} policy reasons require attention. Every released finding also needs one explicit disposition.</div>` : `<div class="warning-box">Review has been recorded in the immutable decision history.</div>`}
+        ${required ? `<div class="warning-box">${state.run.review_reasons.length} policy reasons require attention. Every pending finding needs one explicit disposition.</div>` : `<div class="warning-box">Review has been recorded in the immutable decision history.</div>`}
         <div class="review-list">${state.run.review_reasons.map((reason) => `<div class="review-row"><span>${escapeHtml(reason)}</span><span class="status">${required ? "Required" : "Reviewed trigger"}</span></div>`).join("") || '<p class="muted">No review triggers were recorded.</p>'}</div>
       </section>
       ${required ? `<section class="panel ai-policy"><div><span class="eyebrow">CONTROLLED AI POLICY</span><h3>${state.aiPolicy.enabled ? `${escapeHtml(state.aiPolicy.provider_id)} · ${escapeHtml(state.aiPolicy.model_id)}` : "Drafting disabled"}</h3><p>${state.aiPolicy.enabled ? `${state.aiPolicy.external_processing ? "Approved external processing" : "No external data transfer"} · retention: ${escapeHtml(state.aiPolicy.retention_policy)} · training use: ${state.aiPolicy.training_use ? "yes" : "no"}` : "Review remains fully manual."}</p></div><div class="ai-policy-controls"><strong>Human approval required</strong><span>Cannot change finance, select a disposition, or submit review</span></div></section><section class="panel"><h3>Finding dispositions</h3><p class="muted">Review each finding independently. A request for more evidence records the request and prevents report release.</p><div class="review-decision-list">${findingDecisions}${conflictDecisions}</div><label>Overall review comment<textarea id="review-overall-rationale" rows="3" maxlength="2000" placeholder="Summarize the review performed across the complete findings set." required></textarea></label><button id="complete-review" class="button button-primary" type="button">Record decisions and apply review</button></section>` : state.run.report_available ? '<section class="panel"><button class="button button-secondary" data-action="report" type="button">Open reviewed report</button></section>' : '<section class="panel"><div class="warning-box">The run is waiting for requested information. No report has been released.</div></section>'}
@@ -1061,10 +1114,10 @@
     document.querySelector("#download-workbook").addEventListener("click", (event) => downloadExport("workbook.xlsx", event.currentTarget));
   }
 
-  async function downloadExport(kind, button) {
+  async function downloadExport(kind, button, runId = state.run.run_id) {
     button.disabled = true;
     try {
-      const response = await fetch(`/pilot/deals/${state.deal.deal_id}/runs/${state.run.run_id}/exports/${kind}`, {
+      const response = await fetch(`/pilot/deals/${state.deal.deal_id}/runs/${runId}/exports/${kind}`, {
         headers: { Authorization: `Bearer ${state.token}` },
       });
       if (!response.ok) {

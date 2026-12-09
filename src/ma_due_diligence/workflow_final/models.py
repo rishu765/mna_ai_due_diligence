@@ -43,6 +43,7 @@ from ma_due_diligence.specialists.models import (
     SpecialistResult,
 )
 from ma_due_diligence.vdr.models import VdrCorpus
+from ma_due_diligence.workflow_final.rerun import FindingKey, FindingSnapshot, RerunBaseline
 
 
 class WorkflowStatus(StrEnum):
@@ -156,8 +157,8 @@ class HumanReviewSubmission:
     recorded_at: datetime = datetime.min.replace(tzinfo=UTC)
 
     def __post_init__(self) -> None:
-        if not self.reviewer.strip() or not self.rationale.strip() or not self.decisions:
-            raise ValueError("human review requires reviewer, rationale, and decisions")
+        if not self.reviewer.strip() or not self.rationale.strip():
+            raise ValueError("human review requires reviewer and rationale")
         if self.recorded_at.tzinfo is None:
             raise ValueError("review timestamp must be timezone-aware")
 
@@ -302,6 +303,12 @@ class WorkflowState(TypedDict, total=False):
     request: WorkflowRequest
     questions: tuple[DiligenceQuestion, ...]
     question_evidence: tuple[QuestionEvidence, ...]
+    rerun_baseline: RerunBaseline
+    retrieval_signature: str
+    reused_questions: tuple[DiligenceQuestion, ...]
+    finding_snapshots: tuple[FindingSnapshot, ...]
+    finding_changes: tuple[tuple[str, FindingKey], ...]
+    carried_approvals: dict[str, HumanReviewAction]
     corpus: VdrCorpus
     documents: tuple[VdrDocument, ...]
     index: InMemoryDiligenceIndex

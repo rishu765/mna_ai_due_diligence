@@ -30,6 +30,16 @@ using the questions you submitted. Expand **Evidence by question** to inspect th
 excerpts, their locations, and any retrieval warnings. Submitted questions and matches are saved
 with the run. The Analysis tab reuses the latest questions as editable inputs for a new run.
 
+On a rerun, DealLens can reuse retrieved passages for identical questions in the same workstream
+when the document corpus and retrieval configuration match. It searches new and edited questions
+and recomputes findings from the current question set. A document or release change triggers fresh
+retrieval. The **What changed since the last run?** section shows searches, reuse, removed questions,
+and finding changes. It also provides the previous PDF if that run released a report. An explicit
+approval from that report can carry forward when both the finding and its cited evidence match.
+Changed findings and open conflicts still require review. The review screen identifies the source
+run and reviewer for carried approvals. Removed findings and remaining critical information gaps
+can require a scope confirmation before the next report is released.
+
 Uploaded finance compares evidence-backed revenue and reported EBITDA where the period, currency,
 and units can be established. Adjusted EBITDA, normalized working capital, adjusted net debt, and
 calculated customer concentration remain unknown until their schedules can be mapped and reviewed.
