@@ -539,8 +539,14 @@
     const dealId = state.deal.deal_id;
     pageContent.innerHTML = loading("Loading analysis and document status…");
     let documents;
+    let assistance;
     try {
-      documents = await api(`/pilot/deals/${dealId}/documents`);
+      [documents, assistance] = await Promise.all([
+        api(`/pilot/deals/${dealId}/documents`),
+        state.run?.question_results?.length
+          ? api(`/pilot/deals/${dealId}/assistance`).catch(() => ({ configured: false }))
+          : { configured: false },
+      ]);
     } catch (failure) {
       if (revision === viewRevision) {
         pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
@@ -584,7 +590,7 @@
           </div>${sourceNames ? `<details><summary>Files used in this run</summary><ul>${sourceNames}</ul></details>` : ""}
           ${renderRerunChanges(state.run.rerun)}
           ${renderRunRules(state.run)}
-          ${renderQuestionResults(state.run.question_results || [])}
+          ${renderQuestionResults(state.run.question_results || [], assistance.configured)}
           ${[...(state.run.errors || []), ...(state.run.warnings || [])].map((item) => `<p class="muted">${escapeHtml(item)}</p>`).join("")}</section>`
       : empty("◎", hasUploads ? "Ready for analysis" : "No analysis yet",
           hasUploads ? "Run diligence using the documents already in this workspace." : "Add documents to start an uploaded analysis.");
@@ -592,6 +598,8 @@
       ${action}</div>${state.run ? body + questionForm : questionForm + body}`;
     pageContent.querySelector("[data-route-target]")?.addEventListener("click", (event) => route(event.currentTarget.dataset.routeTarget));
     pageContent.querySelector("#diligence-questions")?.addEventListener("submit", startRun);
+    pageContent.querySelectorAll("[data-question-answer]").forEach((button) =>
+      button.addEventListener("click", requestQuestionAnswer));
     pageContent.querySelector("#previous-report")?.addEventListener("click", (event) =>
       downloadExport("report.pdf", event.currentTarget, state.run.rerun.previous_run_id));
   }
@@ -629,16 +637,38 @@
     </section>`;
   }
 
-  function renderQuestionResults(results) {
+  function renderQuestionResults(results, assistanceEnabled) {
     if (!results.length) return "";
     return `<section class="question-results" id="question-evidence"><h3>Evidence by question</h3>
       <p>Open a question to inspect the retrieved excerpts and source locations.</p>
-      ${results.map((result) => `<details>
+      ${assistanceEnabled ? "" : '<p class="muted">Answer drafting is awaiting a model provider.</p>'}
+      ${results.map((result, index) => `<details>
         <summary><strong>${escapeHtml(questionWorkstreams[result.workstream])}</strong> · ${escapeHtml(result.text)} · ${result.matches.length} matches · ${result.reused ? "Reused evidence" : "New search"}</summary>
+        ${assistanceEnabled ? `<button type="button" class="button button-secondary" data-question-answer="${index}">Draft cited answer</button>
+          <div class="question-answer" aria-live="polite"></div>` : ""}
         ${result.warnings.map((warning) => `<p class="muted">${escapeHtml(warning)}</p>`).join("")}
         ${result.matches.map((match) => `<blockquote><strong>${escapeHtml(match.filename)}</strong>
           <small>${escapeHtml(match.locator)}</small><p>${escapeHtml(match.excerpt)}</p></blockquote>`).join("")}
       </details>`).join("")}</section>`;
+  }
+
+  async function requestQuestionAnswer(event) {
+    const button = event.currentTarget;
+    const output = button.nextElementSibling;
+    const path = `/pilot/deals/${state.deal.deal_id}/runs/${state.run.run_id}/questions/${button.dataset.questionAnswer}/answer`;
+    button.disabled = true;
+    output.textContent = "Drafting answer…";
+    try {
+      const answer = await api(path, { method: "POST" });
+      const label = { answered: "Draft answer", conflicting: "Conflicting evidence", insufficient: "Insufficient evidence" }[answer.status];
+      output.innerHTML = `<h4>${escapeHtml(label)}</h4>${answer.points.map((point) => `<p>${escapeHtml(point.text)}</p>
+        ${point.citations.map((citation) => `<blockquote><strong>${escapeHtml(citation.filename)}</strong>
+          <small>${escapeHtml(citation.locator)}</small><p>${escapeHtml(citation.quote)}</p></blockquote>`).join("")}`).join("")}`;
+    } catch (failure) {
+      output.textContent = failure.message;
+    } finally {
+      button.disabled = false;
+    }
   }
 
   async function startRun(event) {
@@ -729,6 +759,7 @@
     }
     if (revision !== viewRevision) return;
     const rules = config.rules;
+    let suggestion = null;
     const metric = (id) => config.metrics.find((item) => item.id === id);
     const operator = (id) => config.operators.find((item) => item.id === id);
     const select = (values, chosen) => values.map(({ id, label }) =>
@@ -763,6 +794,10 @@
       pageContent.innerHTML = `<div class="page-heading"><div><h2>Deal rules</h2>
         <p>${config.version ? `Published version ${config.version}` : "Built-in defaults"} · ${escapeHtml(deal.reporting_currency)}</p></div></div>
         <form id="deal-rule-form">
+          ${config.can_suggest ? `<section class="panel"><h3>Draft a rule change</h3>
+            <label>Describe a rule change<textarea id="rule-instruction" rows="3" maxlength="1200"></textarea></label>
+            <button type="button" class="button button-secondary" data-rule-action="suggest">Suggest rule change</button>
+            <div class="rule-suggestion" aria-live="polite"></div></section>` : config.can_edit ? '<p class="muted">Plain-language rule drafting is awaiting a model provider.</p>' : ""}
           ${list || '<section class="panel"><p>No configurable rules.</p></section>'}
           ${config.can_edit ? `<section class="panel"><div class="rule-buttons">
             <button class="button button-secondary" type="button" data-rule-action="add-rule" ${rules.length >= 40 ? "disabled" : ""}>Add rule</button>
@@ -775,6 +810,9 @@
       const form = pageContent.querySelector("#deal-rule-form");
       form.addEventListener("input", (event) => {
         const field = event.target;
+        suggestion = null;
+        const draftOutput = form.querySelector(".rule-suggestion");
+        if (draftOutput) draftOutput.textContent = "";
         const card = field.closest("[data-rule-index]");
         if (!card) return;
         const rule = rules[Number(card.dataset.ruleIndex)];
@@ -795,6 +833,19 @@
         const button = event.target.closest("[data-rule-action]");
         if (!button) return;
         const action = button.dataset.ruleAction;
+        if (action === "suggest") {
+          if (form.reportValidity()) void requestRuleSuggestion(form);
+          return;
+        }
+        if (action === "apply-suggestion") {
+          if (suggestion) {
+            rules.splice(0, rules.length, ...suggestion.rules);
+            suggestion = null;
+            draw();
+            toast("Rule suggestion applied to the draft. Preview and publish when ready.");
+          }
+          return;
+        }
         if (action === "preview") {
           if (form.reportValidity()) void save(form, true);
           return;
@@ -808,9 +859,46 @@
         if (action === "remove-rule") rules.splice(index, 1);
         if (action === "add-condition") rules[index].conditions.push(newCondition());
         if (action === "remove-condition") rules[index].conditions.splice(Number(button.closest("[data-condition-index]").dataset.conditionIndex), 1);
+        suggestion = null;
         draw();
       });
       form.addEventListener("submit", (event) => { event.preventDefault(); void save(form, false); });
+    }
+
+    async function requestRuleSuggestion(form) {
+      const output = form.querySelector(".rule-suggestion");
+      const instruction = form.querySelector("#rule-instruction").value.trim();
+      suggestion = null;
+      if (!instruction) {
+        output.textContent = "Describe the rule change first.";
+        return;
+      }
+      const controls = [...form.querySelectorAll("button:enabled, input:enabled, select:enabled, textarea:enabled")];
+      controls.forEach((control) => { control.disabled = true; });
+      output.textContent = "Drafting rule change…";
+      try {
+        const proposed = await api(`${path}/suggest`, {
+          method: "POST", body: JSON.stringify({ expected_version: config.version, rules, instruction }),
+        });
+        if (revision !== viewRevision) return;
+        const describe = (rule) => `${rule.title} · ${ruleDescription(rule)} · ${pretty(rule.severity)} · ${rule.enabled ? "Enabled" : "Disabled"}`;
+        const before = new Map(rules.map((rule) => [rule.rule_id, describe(rule)]));
+        const after = new Map(proposed.rules.map((rule) => [rule.rule_id, describe(rule)]));
+        const changes = [];
+        for (const [id, text] of after) {
+          if (!before.has(id)) changes.push(`Add ${text}`);
+          else if (text !== before.get(id)) changes.push(`Update ${before.get(id)} → ${text}`);
+        }
+        for (const [id, text] of before) if (!after.has(id)) changes.push(`Remove ${text}`);
+        suggestion = changes.length ? proposed : null;
+        output.innerHTML = `<p>${escapeHtml(proposed.message)}</p>${changes.length
+          ? `<ul>${changes.map((change) => `<li>${escapeHtml(change)}</li>`).join("")}</ul>
+            <button class="button button-secondary" type="button" data-rule-action="apply-suggestion">Apply to draft</button>` : ""}`;
+      } catch (failure) {
+        output.textContent = failure.message;
+      } finally {
+        controls.forEach((control) => { control.disabled = false; });
+      }
     }
 
     async function save(form, preview) {

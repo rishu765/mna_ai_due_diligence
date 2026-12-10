@@ -68,6 +68,22 @@ create source-linked findings for rules that trigger. Earlier runs retain their 
 and decisions. Released reports and financial exports identify published rule versions.
 Core calculations, evidence controls, access, and review gates remain part of the engine.
 
+## Model assistance
+
+When an adapter is configured, **Evidence by question** offers **Draft cited answer** for a
+submitted question. It sends only the selected question and its retrieved excerpts to the adapter.
+Each factual point must cite a supplied excerpt verbatim. The answer can flag conflicting or
+insufficient evidence. These on-demand drafts stay separate from formal findings and reports.
+
+**Rules & Methodology** also accepts a plain-language request to add, update, disable, or remove
+a rule. DealLens validates the proposed change against the same metric and condition schema as
+the manual editor. Review the proposed change, apply it to the draft, then use the existing
+**Preview changes** and **Publish rules** controls. Suggesting a change does not publish it.
+
+The two workflows call `StructuredModel.generate` with a task, context, instructions, and output
+schema. Supply an adapter through `PilotApplicationRuntime(model_assistance=...)` when a model
+is selected. The default starts with drafting disabled. Tests use an injected mock.
+
 ## Runtime
 
 The `madd-pilot-api` command starts one local FastAPI application that serves the authenticated API

@@ -96,9 +96,25 @@ test("refresh and browser history preserve navigation until sign-out", { timeout
 
 test("a reviewer can preview and publish deal-specific rule versions", { timeout: 60_000 }, async (t) => {
   const page = await openNewDeal(t);
+  await page.route("**/rules", async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const rules = await response.json();
+    await route.fulfill({ response, json: { ...rules, can_suggest: true } });
+  });
+  await page.route("**/rules/suggest", async (route) => {
+    const { rules } = route.request().postDataJSON();
+    rules[0].conditions[0].threshold = "25";
+    await route.fulfill({ json: { operation: "update", message: "Raise the threshold.", rules } });
+  });
   await nav(page, "rules").click();
   await heading(page, "Deal rules").waitFor();
-  await page.getByLabel("Threshold").fill("25");
+  await page.getByLabel("Describe a rule change").fill("Raise concentration threshold to 25%.");
+  await button(page, "Suggest rule change").click();
+  await page.getByText("Raise the threshold.", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("Threshold").inputValue(), "20");
+  await button(page, "Apply to draft").click();
+  assert.equal(await page.getByLabel("Threshold").inputValue(), "25");
   await button(page, "Add rule").click();
   const card = page.locator("[data-rule-index]").last();
   await card.getByLabel("Rule name").fill("Adjusted EBITDA floor");
@@ -122,6 +138,17 @@ test("a reviewer can preview and publish deal-specific rule versions", { timeout
 
 test("uploaded evidence feeds analysis and three decisions release the report", { timeout: 60_000 }, async (t) => {
   const page = await openNewDeal(t);
+  await page.route("**/assistance", (route) => route.fulfill({ json: { configured: true } }));
+  await page.route("**/questions/*/answer", (route) => route.fulfill({ json: {
+    status: "answered",
+    points: [{
+      text: "The agreement requires consent before a change of control.",
+      citations: [{
+        source_id: "S1", filename: "spruce_customer_contract.txt", locator: "Section 7",
+        quote: "Spruce Shops consent is required before a change of control.",
+      }],
+    }],
+  } }));
   await nav(page, "documents").click();
   await heading(page, "No pilot documents uploaded").waitFor();
   await page.locator("#document-upload").setInputFiles([
@@ -155,6 +182,9 @@ test("uploaded evidence feeds analysis and three decisions release the report", 
     hasText: "Does Spruce Shops require consent?",
   });
   await legalQuestion.locator("summary").click();
+  await legalQuestion.getByRole("button", { name: "Draft cited answer" }).click();
+  await legalQuestion.getByRole("heading", { name: "Draft answer" }).waitFor();
+  await legalQuestion.locator(".question-answer").getByText("Spruce Shops consent is required before a change of control.", { exact: true }).waitFor();
   await legalQuestion.getByText("spruce_customer_contract.txt", { exact: true }).first().waitFor();
   await page.locator("#question-evidence summary").filter({ hasText: "What does Section 7 say?" }).waitFor();
   await nav(page, "findings").click();
