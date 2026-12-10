@@ -100,6 +100,25 @@ def test_pdf_preserves_physical_pages(vdr_corpus: VdrCorpus) -> None:
     assert any(chunk.page_numbers == (2,) for chunk in item.chunks)
 
 
+def test_html_ingestion_captures_nested_div_text_without_duplicating_paragraphs(
+    tmp_path: Path,
+) -> None:
+    document = tmp_path / "annual-report.html"
+    document.write_text(
+        "<html><body><div><h2>Human capital</h2>"
+        "<div><span>We employed 200 people</span><br><span>at year end.</span></div>"
+        "<p>We added 10 roles.</p></div></body></html>",
+        encoding="utf-8",
+    )
+    corpus = VdrIngestionPipeline().ingest(IngestionRequest("eng-html", files=(document,)))
+
+    assert [chunk.text for chunk in corpus.chunks] == [
+        "Human capital",
+        "Section: Human capital\nWe employed 200 people at year end.",
+        "Section: Human capital\nWe added 10 roles.",
+    ]
+
+
 def test_csv_preserves_table_row_and_cell_provenance(vdr_corpus: VdrCorpus) -> None:
     item = next(
         value

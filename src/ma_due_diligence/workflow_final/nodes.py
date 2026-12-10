@@ -174,8 +174,9 @@ class WorkflowNodes:
                         question.workstream,
                         retriever.retrieve(
                             question.text,
-                            filters=RetrievalFilters(request.run_id, workstreams=plan.workstreams),
+                            filters=RetrievalFilters(request.run_id),
                             top_k=plan.top_k_per_query,
+                            preferred_workstream=question.workstream,
                         ),
                     )
                 else:

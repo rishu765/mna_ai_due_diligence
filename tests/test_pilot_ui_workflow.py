@@ -21,6 +21,7 @@ from ma_due_diligence.api.pilot_ai import (
 from ma_due_diligence.api.pilot_app import PilotApiContext, create_pilot_app
 from ma_due_diligence.api.pilot_runs import PilotRunService
 from ma_due_diligence.api.pilot_runtime import PilotApplicationRuntime
+from ma_due_diligence.domain import DiligenceWorkstream
 from ma_due_diligence.persistence import PilotDatabase, PilotDealRecord
 from ma_due_diligence.retrieval.models import RetrievalFilters, RetrievalResponse
 from ma_due_diligence.retrieval.service import HybridDiligenceRetriever
@@ -551,10 +552,17 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
         retrieve = HybridDiligenceRetriever.retrieve
 
         def track_search(
-            self: HybridDiligenceRetriever, query: str, *, filters: RetrievalFilters, top_k: int = 5
+            self: HybridDiligenceRetriever,
+            query: str,
+            *,
+            filters: RetrievalFilters,
+            top_k: int = 5,
+            preferred_workstream: DiligenceWorkstream | None = None,
         ) -> RetrievalResponse:
             searched.append(query)
-            return retrieve(self, query, filters=filters, top_k=top_k)
+            return retrieve(
+                self, query, filters=filters, top_k=top_k, preferred_workstream=preferred_workstream
+            )
 
         monkeypatch.setattr(HybridDiligenceRetriever, "retrieve", track_search)
         submitted = {

@@ -79,7 +79,7 @@ def retrieval_signature(corpus: VdrCorpus, keys: dict[str, ChunkKey], *, demo: b
     )
     return _fingerprint(
         (
-            "hybrid-retrieval-v1",
+            "hybrid-retrieval-v2",
             environ.get("MADD_RELEASE_SHA", "development"),
             HybridRetrievalConfig(),
             plans,

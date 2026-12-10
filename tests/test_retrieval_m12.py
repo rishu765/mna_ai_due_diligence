@@ -122,6 +122,32 @@ def test_entity_filter_is_enforced() -> None:
     assert not index.semantic_search("revenue", RetrievalFilters("eng-1", entity_ids=("other",)))
 
 
+def test_question_search_can_cite_another_workstream_in_the_same_deal() -> None:
+    index = InMemoryDiligenceIndex(DeterministicHashEmbedder())
+    finance = _minimal_chunk()
+    commercial = replace(
+        finance,
+        chunk_id="chunk-2",
+        text="The largest customer renewed its agreement.",
+        workstreams=(DiligenceWorkstream.COMMERCIAL,),
+        content_fingerprint="commercial",
+    )
+    other_deal = replace(finance, chunk_id="chunk-3", engagement_id="eng-2")
+    index.index((finance, commercial, other_deal))
+    question = "What was the revenue?"
+
+    response = HybridDiligenceRetriever(index).retrieve(
+        question,
+        filters=RetrievalFilters("eng-1"),
+        preferred_workstream=DiligenceWorkstream.COMMERCIAL,
+    )
+
+    assert response.query == question
+    assert [result.chunk_id for result in response.results] == [finance.chunk_id]
+    assert response.results[0].workstreams == (DiligenceWorkstream.FINANCIAL,)
+    assert response.results[0].evidence.chunk_id == finance.chunk_id
+
+
 def test_page_filter_is_enforced(
     retrieval_stack: tuple[VdrCorpus, InMemoryDiligenceIndex, HybridDiligenceRetriever],
 ) -> None:
