@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 
+from ma_due_diligence.domain import DiligenceWorkstream
 from ma_due_diligence.errors import RetrievalError
 from ma_due_diligence.retrieval.index import InMemoryDiligenceIndex
 from ma_due_diligence.retrieval.models import (
@@ -24,6 +25,12 @@ _VALUE_PATTERN = re.compile(
     r"(?:(?:GBP|USD|EUR|£|\$)\s*)?([0-9]+(?:\.[0-9]+)?)\s*(million|mn|m|%)",
     re.IGNORECASE,
 )
+_QUESTION_WORDS = re.compile(
+    r"\b(?:a|an|and|are|as|at|by|did|do|does|for|from|had|has|have|how|in|is|it|"
+    r"of|on|or|the|to|was|were|what|when|where|which|who|whom|will|with|would)\b",
+    re.IGNORECASE,
+)
+_WORKSTREAM_PREFERENCE = 0.03
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,13 +65,29 @@ class HybridDiligenceRetriever:
         *,
         filters: RetrievalFilters,
         top_k: int = 5,
+        preferred_workstream: DiligenceWorkstream | None = None,
     ) -> RetrievalResponse:
         if not query.strip():
             raise RetrievalError("query must not be blank")
         if top_k < 1:
             raise RetrievalError("top_k must be positive")
-        semantic = self._index.semantic_search(query, filters)
-        lexical = self._index.lexical_search(query, filters)
+        search_query = query
+        if preferred_workstream is not None:
+            search_query = " ".join(_QUESTION_WORDS.sub(" ", query).split())
+            if not any(character.isalpha() for character in search_query):
+                return RetrievalResponse(
+                    query,
+                    filters.engagement_id,
+                    (),
+                    (
+                        RetrievalWarning(
+                            RetrievalWarningCode.NO_EVIDENCE,
+                            "The question needs a searchable word or phrase.",
+                        ),
+                    ),
+                )
+        semantic = self._index.semantic_search(search_query, filters)
+        lexical = self._index.lexical_search(search_query, filters)
         semantic_scores = {item.chunk.chunk_id: max(0.0, item.score) for item in semantic}
         lexical_scores = {item.chunk.chunk_id: max(0.0, item.score) for item in lexical}
         chunks = {item.chunk.chunk_id: item.chunk for item in (*semantic, *lexical)}
@@ -78,9 +101,25 @@ class HybridDiligenceRetriever:
                 self._config.semantic_weight * semantic_score
                 + self._config.lexical_weight * normalized_lexical
             )
-            if fused >= self._config.minimum_fused_score:
+            if fused >= self._config.minimum_fused_score and (
+                preferred_workstream is None or lexical_score > 0
+            ):
                 ranked.append((fused, semantic_score, lexical_score, chunk))
-        ranked.sort(key=lambda item: (-item[0], item[3].chunk_id))
+        if preferred_workstream is None:
+            ranked.sort(key=lambda item: (-item[0], item[3].chunk_id))
+        else:
+            # Prefer workstream relevance without excluding better evidence elsewhere in the deal.
+            ranked.sort(
+                key=lambda item: (
+                    -(
+                        item[0]
+                        + _WORKSTREAM_PREFERENCE * (preferred_workstream in item[3].workstreams)
+                    ),
+                    item[3].source_path,
+                    item[3].chunk_index,
+                    item[3].chunk_id,
+                )
+            )
 
         unique_ranked = []
         fingerprints: set[str] = set()

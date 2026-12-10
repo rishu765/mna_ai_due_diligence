@@ -10,6 +10,9 @@ from typing import Protocol
 
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
 _SYNONYMS = {
+    "revenues": "revenue",
+    "completes": "complete",
+    "completed": "complete",
     "turnover": "revenue",
     "sales": "revenue",
     "borrowings": "debt",

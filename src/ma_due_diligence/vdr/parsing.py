@@ -78,7 +78,14 @@ class VdrDocumentParser:
                     raise DocumentParseError("encrypted PDF is not supported")
                 for page_index in range(pdf.page_count):
                     page = pdf.load_page(page_index)
-                    text = normalize_source_text(cast(str, page.get_text("text")))
+                    # PDF newlines often mark visual line wraps within a paragraph.
+                    blocks = cast(
+                        list[tuple[float, float, float, float, str, int, int]],
+                        page.get_text("blocks"),
+                    )
+                    text = normalize_source_text(
+                        "\n\n".join(" ".join(block[4].split()) for block in blocks if block[6] == 0)
+                    )
                     if not text.strip() and self._ocr_enabled:
                         text = self._ocr_page(page, page_index + 1, warnings)
                     if self._pdf_table_extraction:
@@ -307,9 +314,23 @@ class _StructuredHtmlParser(HTMLParser):
         self._row: list[str] = []
         self._cell: list[str] | None = None
         self._row_number = 0
+        self._div_depth = 0
+        self._div_text: list[str] = []
+        self._ignored_tag: str | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         del attrs
+        if self._ignored_tag:
+            return
+        if tag in {"script", "style"}:
+            self._ignored_tag = tag
+            return
+        if tag in {"div", "h1", "h2", "h3", "p", "li", "table"}:
+            self._flush_div_text()
+        if tag == "div":
+            self._div_depth += 1
+        if tag == "br" and self._div_depth and self._tag is None and self._cell is None:
+            self._div_text.append(" ")
         if tag in {"h1", "h2", "h3", "p", "li"}:
             self._tag = tag
             self._buffer = []
@@ -319,12 +340,20 @@ class _StructuredHtmlParser(HTMLParser):
             self._cell = []
 
     def handle_data(self, data: str) -> None:
+        if self._ignored_tag:
+            return
         if self._tag is not None:
             self._buffer.append(data)
         if self._cell is not None:
             self._cell.append(data)
+        elif self._tag is None and self._div_depth:
+            self._div_text.append(data)
 
     def handle_endtag(self, tag: str) -> None:
+        if self._ignored_tag:
+            if tag == self._ignored_tag:
+                self._ignored_tag = None
+            return
         if tag in {"td", "th"}:
             value = " ".join("".join(self._cell or []).split())
             self._row.append(value)
@@ -360,3 +389,19 @@ class _StructuredHtmlParser(HTMLParser):
                 )
             self._tag = None
             self._buffer = []
+        elif tag == "div" and self._div_depth:
+            self._flush_div_text()
+            self._div_depth -= 1
+
+    def _flush_div_text(self) -> None:
+        text = " ".join("".join(self._div_text).split())
+        self._div_text.clear()
+        if text:
+            self.elements.append(
+                ParsedElement(
+                    f"html-e{len(self.elements)}",
+                    ElementKind.PARAGRAPH,
+                    text,
+                    section=self._section,
+                )
+            )
