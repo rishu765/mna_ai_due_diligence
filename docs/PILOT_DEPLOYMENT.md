@@ -178,3 +178,15 @@ the current volume.
 The operator must record the approved hostname, host owner, release SHA/image digest, deployment
 time, certificate result, firewall review, monitoring destination, last verified backup, restore drill,
 invited reviewer, and acceptance outcome. Only then may Step 13 be marked complete and Step 14 begin.
+
+## Private rehearsal on a developer machine
+
+Use a separate Compose project, distinct volumes and test accounts, loopback-only published
+ports, and an internal TLS certificate trusted by the test client. Use synthetic documents for
+the rehearsal. The application health probe sends the configured pilot Host header while
+connecting over loopback.
+
+Fresh backup volumes inherit the backup directory owner from the image. For an older volume
+that was previously initialized with different ownership, migrate the retained archives to a
+writable volume or have the deployment operator correct the ownership for the runtime user.
+The backup process runs as the unprivileged application user.

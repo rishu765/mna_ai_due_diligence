@@ -48,6 +48,24 @@ jobs:
         uses: actions/checkout@v4
       - name: Build pilot image
         run: docker build --tag madd-pilot:${{ github.sha }} .
+      - name: Verify Compose readiness and scheduled backup
+        env:
+          MADD_ENVIRONMENT: ci-compose
+          MADD_PILOT_HOST: diligence.test
+          MADD_TLS_EMAIL: ci@example.com
+          MADD_IMAGE_TAG: ${{ github.sha }}
+          MADD_RELEASE_SHA: ${{ github.sha }}
+          MADD_AI_MODE: disabled
+        run: |
+          for purpose in DOCUMENT CHECKPOINT BACKUP; do
+            key=$(python -c 'import secrets; print(secrets.token_urlsafe(32) + "=")')
+            export "MADD_${purpose}_KEY=$key"
+          done
+          compose=(docker compose -p madd-ci-compose -f deploy/compose.yaml --profile ops)
+          trap '"${compose[@]}" down --volumes' EXIT
+          "${compose[@]}" up --detach --no-build --wait --wait-timeout 90 app
+          result=$("${compose[@]}" run --rm -T backup)
+          RESULT="$result" python -c 'import json,os; result=json.loads(os.environ["RESULT"]); assert result["archive"].endswith(".madd-backup"); assert "pilot.sqlite3" in result["manifest"]["files"]'
       - name: Start isolated pilot container
         run: |
           docker run --detach --name madd-pilot-smoke \
