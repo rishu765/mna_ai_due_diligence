@@ -171,7 +171,7 @@ The rule editor accepts explicit threshold changes, enabling or disabling a name
 
 ### Qualify a local answer model
 
-Use `MADD_LOCAL_MODEL_MANIFEST` to point to a deployment-owned JSON file. Use an empty array while evaluation is underway. Enter builds only once their evidence selection has passed the evaluation, including exact claim support on unseen questions, period and basis checks, conflicts, and abstention. The file contains a ranked array with these fields:
+For the evaluated local pilot, point `MADD_LOCAL_MODEL_MANIFEST` at `deploy/qualified-local-models.json`. It pins the Qwen 3.5 4B build that scored 15 of 16 in the qualification run. In Docker, mount that file read-only and point the environment variable at the container path. An operator can supply a separate manifest or an empty array. Enter builds only once their evidence selection has passed the evaluation, including exact claim support on unseen questions, period and basis checks, conflicts, and abstention. The file contains a ranked array with these fields:
 
 | Field | Meaning |
 | --- | --- |
