@@ -592,7 +592,9 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
                     occurred_at=datetime.now(UTC),
                 )
             )
-            return {**draft, "model": attribution} if attribution else draft
+            if attribution:
+                return {**draft, "model": {"name": model.name, "digest": model.digest}}
+            return draft
         except ModelAssistanceError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
 
