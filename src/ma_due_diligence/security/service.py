@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from ma_due_diligence.persistence.database import PilotDatabase
-from ma_due_diligence.persistence.models import PilotDealRecord
+from ma_due_diligence.persistence.models import PilotAuditEvent, PilotDealRecord
 
 from .errors import AuthenticationError, AuthorizationError
 from .models import (
@@ -143,6 +143,7 @@ class PilotAuthService:
         deal_id: str,
         user_id: str,
         role: DealRole,
+        can_export: bool = False,
         occurred_at: datetime | None = None,
     ) -> DealMembership:
         if not actor.is_pilot_admin:
@@ -157,8 +158,21 @@ class PilotAuthService:
             role=role,
             assigned_by=actor.user_id,
             assigned_at=occurred_at or datetime.now(UTC),
+            can_export=can_export,
         )
-        self._database.assign_deal_membership(membership)
+        self._database.assign_deal_membership(
+            membership,
+            event=PilotAuditEvent(
+                event_id=f"audit-{uuid4().hex}",
+                deal_id=deal_id,
+                actor_id=actor.user_id,
+                action="deal_member.assigned",
+                object_type="membership",
+                object_id=user_id,
+                detail={"role": role.value, "can_export": can_export},
+                occurred_at=membership.assigned_at,
+            ),
+        )
         return membership
 
     def deactivate_user(
@@ -188,6 +202,12 @@ class PilotAuthService:
             return None
         membership = self._database.get_deal_membership(deal_id, principal.user_id)
         allowed = frozenset() if membership is None else _permissions_for(membership.role)
+        if (
+            membership is not None
+            and membership.can_export
+            and permission is Permission.REPORT_EXPORT
+        ):
+            return membership
         if permission not in allowed:
             raise AuthorizationError("deal access denied")
         return membership
@@ -199,6 +219,8 @@ class PilotAuthService:
 
 
 def _permissions_for(role: DealRole) -> frozenset[Permission]:
+    if role is DealRole.VIEWER:
+        return frozenset({Permission.DEAL_READ})
     if role is DealRole.ANALYST:
         return _ANALYST_PERMISSIONS
     if role is DealRole.REVIEWER:

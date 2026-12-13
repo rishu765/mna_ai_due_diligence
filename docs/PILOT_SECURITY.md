@@ -116,3 +116,17 @@ Automated negative tests prove that missing, malformed, expired, and revoked ses
 emails and wrong passwords return the same error; raw tokens and plaintext passwords are not stored;
 nonmembers cannot discover known deal IDs; analysts cannot administer deals or exercise reviewer
 permissions; and only pilot administrators can create deals and assign roles.
+
+## Deal roles and export grants
+
+From the workspace Overview, a pilot administrator can open **Workspace access and approved models**
+to assign an existing account as Viewer, Analyst, or Reviewer. Viewer can read authorized evidence,
+run results, and released reports. Analyst can also upload and run analysis. Reviewer can record review
+decisions. Save an explicit **Allow report exports** grant for any member who needs downloadable
+reports. Pilot administrators retain their existing administrative access. Grants are deal-specific,
+and revoking membership takes effect on the user's next request without a new sign-in. Membership
+changes are audited.
+
+After upgrading, existing members retain their deal roles and need an explicit export grant.
+The export gate covers PDF, XLSX, and equity working papers. Reading a released report in the
+workspace uses the existing deal-read permission.

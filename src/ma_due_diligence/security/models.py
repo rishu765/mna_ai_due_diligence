@@ -31,6 +31,7 @@ class UserStatus(StrEnum):
 
 
 class DealRole(StrEnum):
+    VIEWER = "viewer"
     ANALYST = "analyst"
     REVIEWER = "reviewer"
 
@@ -43,6 +44,7 @@ class Permission(StrEnum):
     REVIEW_DECIDE = "review_decide"
     RULES_WRITE = "rules_write"
     REPORT_RELEASE = "report_release"
+    REPORT_EXPORT = "report_export"
     DEAL_ADMIN = "deal_admin"
 
 
@@ -85,6 +87,7 @@ class DealMembership:
     role: DealRole
     assigned_by: str
     assigned_at: datetime = field(default_factory=utc_now)
+    can_export: bool = False
 
     def __post_init__(self) -> None:
         for name in ("deal_id", "user_id", "assigned_by"):

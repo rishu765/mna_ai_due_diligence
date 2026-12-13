@@ -44,7 +44,17 @@ from .models import (
     StoredDocumentStatus,
 )
 
-_SCHEMA_VERSION = 5
+_SCHEMA_VERSION = 6
+
+_SCHEMA_V6 = """
+CREATE TABLE IF NOT EXISTS pilot_deal_approved_models (
+    deal_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    PRIMARY KEY (deal_id, name, digest),
+    FOREIGN KEY (deal_id) REFERENCES pilot_deals(deal_id) ON DELETE CASCADE
+)
+"""
 
 _SCHEMA_V5 = """
 CREATE TABLE IF NOT EXISTS pilot_deal_rule_versions (
@@ -329,6 +339,17 @@ class PilotDatabase:
                 "VALUES (4, datetime('now'))"
             )
             connection.executescript(_SCHEMA_V5)
+            connection.execute("BEGIN IMMEDIATE")
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(pilot_deal_memberships)")
+            }
+            if "can_export" not in columns:
+                connection.execute(
+                    "ALTER TABLE pilot_deal_memberships ADD COLUMN can_export INTEGER NOT NULL "
+                    "DEFAULT 0 CHECK (can_export IN (0, 1))"
+                )
+            connection.execute(_SCHEMA_V6)
             connection.execute(
                 "INSERT OR IGNORE INTO pilot_schema_migrations(version, applied_at) "
                 "VALUES (?, datetime('now'))",
@@ -530,16 +551,19 @@ class PilotDatabase:
                     (updated_at.isoformat(), user_id),
                 )
 
-    def assign_deal_membership(self, membership: DealMembership) -> None:
+    def assign_deal_membership(
+        self, membership: DealMembership, *, event: PilotAuditEvent | None = None
+    ) -> None:
         try:
             with self._connection() as connection:
                 connection.execute(
                     """
                     INSERT INTO pilot_deal_memberships (
-                        deal_id, user_id, role, assigned_by, assigned_at
-                    ) VALUES (?, ?, ?, ?, ?)
+                        deal_id, user_id, role, assigned_by, assigned_at, can_export
+                    ) VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(deal_id, user_id) DO UPDATE SET
                         role = excluded.role,
+                        can_export = excluded.can_export,
                         assigned_by = excluded.assigned_by,
                         assigned_at = excluded.assigned_at
                     """,
@@ -549,8 +573,11 @@ class PilotDatabase:
                         membership.role.value,
                         membership.assigned_by,
                         membership.assigned_at.isoformat(),
+                        int(membership.can_export),
                     ),
                 )
+                if event is not None:
+                    _append_audit_event(connection, self._fields, event)
         except sqlite3.IntegrityError as error:
             raise PersistenceConflictError(
                 f"membership references an unknown user or deal: {membership.deal_id}"
@@ -566,6 +593,44 @@ class PilotDatabase:
                 (deal_id, user_id),
             ).fetchone()
         return None if row is None else _membership_from_row(row)
+
+    def list_deal_memberships(self, deal_id: str) -> tuple[DealMembership, ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM pilot_deal_memberships WHERE deal_id = ? ORDER BY user_id",
+                (deal_id,),
+            ).fetchall()
+        return tuple(_membership_from_row(row) for row in rows)
+
+    def revoke_deal_membership(self, deal_id: str, user_id: str, event: PilotAuditEvent) -> None:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM pilot_deal_memberships WHERE deal_id = ? AND user_id = ?",
+                (deal_id, user_id),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError("membership not found")
+            _append_audit_event(connection, self._fields, event)
+
+    def approved_models(self, deal_id: str) -> frozenset[tuple[str, str]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT name, digest FROM pilot_deal_approved_models WHERE deal_id = ?", (deal_id,)
+            ).fetchall()
+        return frozenset((str(row["name"]), str(row["digest"])) for row in rows)
+
+    def set_approved_models(
+        self, deal_id: str, models: frozenset[tuple[str, str]], event: PilotAuditEvent
+    ) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "DELETE FROM pilot_deal_approved_models WHERE deal_id = ?", (deal_id,)
+            )
+            connection.executemany(
+                "INSERT INTO pilot_deal_approved_models (deal_id, name, digest) VALUES (?, ?, ?)",
+                ((deal_id, name, digest) for name, digest in sorted(models)),
+            )
+            _append_audit_event(connection, self._fields, event)
 
     def create_session(self, session: SessionRecord) -> None:
         try:
@@ -1395,6 +1460,7 @@ def _membership_from_row(row: sqlite3.Row) -> DealMembership:
         role=DealRole(str(row["role"])),
         assigned_by=str(row["assigned_by"]),
         assigned_at=datetime.fromisoformat(str(row["assigned_at"])),
+        can_export=bool(row["can_export"]),
     )
 
 

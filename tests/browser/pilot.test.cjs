@@ -55,6 +55,10 @@ async function openNewDeal(t) {
 
 test("refresh and browser history preserve navigation until sign-out", { timeout: 60_000 }, async (t) => {
   const page = await openNewDeal(t);
+  await page.getByText("Workspace access and approved models", { exact: true }).click();
+  await heading(page, "Deal members").waitFor();
+  await page.getByLabel("Existing account email").waitFor();
+  await heading(page, "Approved model builds").waitFor();
   await nav(page, "documents").click();
   await heading(page, "Virtual data room").waitFor();
   await nav(page, "findings").click();

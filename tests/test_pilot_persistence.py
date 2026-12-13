@@ -224,7 +224,7 @@ def test_database_persists_deal_document_run_artifact_and_audit(
         assert b"Northstar protected extracted evidence" in database_path.read_bytes()
     reopened = PilotDatabase(database_path, content_key=key)
     reopened.initialize()
-    assert reopened.schema_version() == 5
+    assert reopened.schema_version() == 6
     assert reopened.get_deal(deal.deal_id) == deal
     assert reopened.get_document(deal.deal_id, document.document_id) == document
     assert reopened.get_run(deal.deal_id, run.run_id) == run

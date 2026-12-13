@@ -215,17 +215,17 @@ class LocalModels:
                 (user_id, preference.mode, preference.name),
             )
 
-    def _compatible(self) -> tuple[QualifiedModel, ...]:
+    def _compatible(self, qualified: tuple[QualifiedModel, ...]) -> tuple[QualifiedModel, ...]:
         installed = self.client.installed()
         ram = available_ram_mib()
-        gpu = available_gpu_mib() if any(row.minimum_gpu_mib for row in self.qualified) else None
+        gpu = available_gpu_mib() if any(row.minimum_gpu_mib for row in qualified) else None
         resident: set[str] = set()
         if (
             ram is not None
             and ram >= 768
             and any(
                 ram < row.minimum_ram_mib and installed.get(row.name) == row.digest
-                for row in self.qualified
+                for row in qualified
             )
         ):
             try:
@@ -240,7 +240,7 @@ class LocalModels:
                 pass
         return tuple(
             row
-            for row in self.qualified
+            for row in qualified
             if installed.get(row.name) == row.digest
             and (
                 (ram is not None and ram >= row.minimum_ram_mib)
@@ -253,19 +253,22 @@ class LocalModels:
             )
         )
 
-    def resolve(self, user_id: str) -> tuple[OllamaModel | None, dict[str, object]]:
+    def resolve(
+        self, user_id: str, approved: frozenset[tuple[str, str]]
+    ) -> tuple[OllamaModel | None, dict[str, object]]:
         preference = self.preference(user_id)
         snapshot: dict[str, object] = {
             "mode": preference.mode,
             "name": preference.name,
             "models": [],
             "selected": None,
-            "reason": "No model build has qualified for cited answers.",
+            "reason": "No qualified model build is approved for this deal.",
         }
-        if not self.qualified:
+        qualified = tuple(row for row in self.qualified if (row.name, row.digest) in approved)
+        if not qualified:
             return None, snapshot
         try:
-            candidates = self._compatible()
+            candidates = self._compatible(qualified)
         except (OSError, ValueError, KeyError, TypeError):
             snapshot["reason"] = "The local Ollama runtime is unavailable."
             return None, snapshot
@@ -273,7 +276,7 @@ class LocalModels:
         if preference.mode == "off":
             snapshot["reason"] = "Answer drafting is off."
             return None, snapshot
-        snapshot["reason"] = "No selected qualified build is installed and fits available memory."
+        snapshot["reason"] = "No approved selection is installed and fits available memory."
         for row in candidates:
             if preference.mode == "manual" and row.name != preference.name:
                 continue

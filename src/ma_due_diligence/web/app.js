@@ -239,17 +239,22 @@
       item.hidden = equity ? ["analysis", "findings", "financials", "rules", "review", "report"].includes(item.dataset.route) : item.dataset.route === "equity";
       if (item.dataset.route !== "deals") item.disabled = true;
     });
-    if (!equity) {
-      pageContent.innerHTML = loading("Restoring the latest persisted run…");
-      try {
-        const run = await api(`/pilot/deals/${dealId}/runs/latest`);
-        if (revision !== viewRevision) return;
-        state.run = run;
-        if (run) deal.status = run.status;
-      } catch (failure) {
-        if (revision !== viewRevision) return;
-        toast(failure.message, true);
-      }
+    pageContent.innerHTML = loading("Opening workspace…");
+    try {
+      const [permissions, run] = await Promise.all([
+        api(`/pilot/deals/${dealId}/permissions`),
+        equity ? null : api(`/pilot/deals/${dealId}/runs/latest`),
+      ]);
+      if (revision !== viewRevision) return;
+      state.permissions = permissions;
+      state.run = run;
+      if (run) deal.status = run.status;
+    } catch (failure) {
+      if (revision !== viewRevision) return;
+      state.deals = state.deals.filter((item) => item.deal_id !== dealId);
+      toast(failure.message, true);
+      route("deals", "replace");
+      return;
     }
     openingDeal = false;
     document.querySelectorAll(".nav-item").forEach((item) => { item.disabled = item.hidden; });
@@ -335,6 +340,7 @@
       setHeading(`Equity / ${state.deal.name}`, "Company overview");
       pageContent.innerHTML = `<div class="page-heading"><div><h2>${escapeHtml(state.deal.target_name)}</h2><p>Public equity research · workspace as of ${escapeHtml(state.deal.as_of_date)}</p></div></div>
         <section class="panel"><h3>Evidence-first research</h3><p class="muted">Upload public filings and earnings materials, then inspect source-linked evidence across six research topics. This workspace has no live market feed or automated investment recommendation.</p><button class="button button-primary" data-action="equity" type="button">Open equity research</button></section>`;
+      bindWorkspaceSettings();
       bindRouteButtons();
       return;
     }
@@ -356,7 +362,98 @@
         ${stat("Largest customer", financial?.largest_customer_percent ? `${financial.largest_customer_percent}%` : "—")}
       </div>
       ${run ? priorityFindings(run.findings.slice(0, 4)) : empty("◎", "No analysis run yet", "Start the controlled demo analysis to populate evidence-linked findings and financial outputs.", "Open analysis", "analysis")}`;
+    bindWorkspaceSettings();
     bindRouteButtons();
+  }
+
+  function bindWorkspaceSettings() {
+    if (!state.user?.is_pilot_admin) return;
+    const details = document.createElement("details");
+    details.className = "panel";
+    details.innerHTML = '<summary>Workspace access and approved models</summary><div class="workspace-settings"></div>';
+    pageContent.append(details);
+    details.addEventListener("toggle", () => {
+      if (details.open) loadWorkspaceSettings(details.querySelector(".workspace-settings"));
+    });
+  }
+
+  async function loadWorkspaceSettings(container) {
+    const path = `/pilot/deals/${state.deal.deal_id}`;
+    const isDiligence = state.deal.transaction_type !== "equity_research";
+    container.textContent = "Loading workspace settings…";
+    const roleOptions = ["viewer", "analyst", "reviewer"].map((role) =>
+      `<option value="${role}">${pretty(role)}</option>`).join("");
+    try {
+      const [members, modelPolicy] = await Promise.all([
+        api(`${path}/memberships`),
+        isDiligence ? api(`${path}/model-policy`) : null,
+      ]);
+      if (!container.isConnected) return;
+      container.innerHTML = `
+        <h3>Deal members</h3>
+        <form id="deal-member-form">
+          <div class="field-grid">
+            <label>Existing account email<input name="email" type="email" required maxlength="254"></label>
+            <label>Deal role<select name="role">${roleOptions}</select></label>
+          </div>
+          <label class="permission-check"><input name="can_export" type="checkbox"> Allow report exports</label>
+          <button type="submit" class="button button-secondary">Save member access</button>
+        </form>
+        <div class="review-list">${members.map((member, index) => `
+          <div class="review-row">
+            <span>${escapeHtml(member.email)} · ${escapeHtml(pretty(member.role))} · ${member.can_export ? "Can export" : "Exports restricted"}</span>
+            <span><button type="button" class="button button-secondary" data-edit-member="${index}">Edit</button>
+              <button type="button" class="button button-secondary" data-remove-member="${index}">Revoke access</button></span>
+          </div>`).join("")}</div>
+        ${modelPolicy ? `<h3>Approved model builds</h3>
+          <p>Approve exact builds for this deal. With an empty list, cited drafting is disabled and source excerpts stay available.</p>
+          <form id="deal-model-policy">${modelPolicy.qualified.map((model, index) => `
+            <label class="permission-check"><input type="checkbox" name="model" value="${index}" ${modelPolicy.approved.some(
+              (row) => row.name === model.name && row.digest === model.digest) ? "checked" : ""}>
+              ${escapeHtml(model.name)} · <code>${escapeHtml(model.digest.slice(0, 12))}</code></label>`).join("")
+              || '<p class="muted">No local build is qualified on this deployment.</p>'}
+            <button type="submit" class="button button-secondary">Save approved models</button>
+          </form>` : ""}<p class="form-error" role="status"></p>`;
+      const change = async (button, request) => {
+        button.disabled = true;
+        try {
+          await request();
+          await loadWorkspaceSettings(container);
+        } catch (failure) {
+          container.querySelector("[role=status]").textContent = failure.message;
+        } finally {
+          button.disabled = false;
+        }
+      };
+      const form = container.querySelector("#deal-member-form");
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const fields = new FormData(form);
+        change(form.querySelector("button"), () => api(`${path}/memberships`, {
+          method: "PUT",
+          body: JSON.stringify({ email: fields.get("email"), role: fields.get("role"), can_export: fields.has("can_export") }),
+        }));
+      });
+      container.querySelectorAll("[data-edit-member]").forEach((button) => button.addEventListener("click", () => {
+        const member = members[Number(button.dataset.editMember)];
+        form.elements.email.value = member.email;
+        form.elements.role.value = member.role;
+        form.elements.can_export.checked = member.can_export;
+        form.elements.email.focus();
+      }));
+      container.querySelectorAll("[data-remove-member]").forEach((button) => button.addEventListener("click", () => {
+        const member = members[Number(button.dataset.removeMember)];
+        change(button, () => api(`${path}/memberships/${encodeURIComponent(member.user_id)}`, { method: "DELETE" }));
+      }));
+      container.querySelector("#deal-model-policy")?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const models = new FormData(form).getAll("model").map((index) => modelPolicy.qualified[Number(index)]);
+        change(form.querySelector("button"), () => api(`${path}/model-policy`, { method: "PUT", body: JSON.stringify({ models }) }));
+      });
+    } catch (failure) {
+      if (container.isConnected) container.textContent = failure.message;
+    }
   }
 
   async function renderDocuments() {
@@ -388,7 +485,7 @@
       ${rows}`;
     const input = document.querySelector("#document-upload");
     const choose = document.querySelector("#choose-documents");
-    choose.disabled = uploadingDeals.has(dealId);
+    choose.disabled = !state.permissions.can_upload || uploadingDeals.has(dealId);
     choose.addEventListener("click", () => input.click());
     input.addEventListener("change", uploadDocuments);
   }
@@ -484,7 +581,7 @@
     const gaps = brief.sections.filter((section) => section.status === "evidence_gap").length;
     pageContent.innerHTML = `
       <div class="page-heading"><div><h2>${escapeHtml(brief.company)}</h2><p>Source-linked research working paper · workspace as of ${escapeHtml(brief.as_of_date)}</p></div>
-        <button id="equity-export" class="button button-secondary" type="button" ${brief.document_count ? "" : "disabled"}>Download working paper</button></div>
+        ${state.permissions.can_export ? `<button id="equity-export" class="button button-secondary" type="button" ${brief.document_count ? "" : "disabled"}>Download working paper</button>` : ""}</div>
       <div class="stats">${stat("Indexed sources", brief.document_count)}${stat("Evidence chunks", brief.chunk_count)}${stat("Topics", brief.sections.length)}${stat("Evidence gaps", gaps)}</div>
       <section class="panel"><p class="warning-box">Evidence matches are leads for analyst verification. No live market prices, automated valuation, target price, or buy/sell rating.</p>
         <p class="muted">Upload annual reports, quarterly results, earnings releases, and investor materials for this company. Check company identity and reporting periods in every source.</p>
@@ -507,7 +604,7 @@
       <section class="panel"><h3>Method and limits</h3><p class="muted">${escapeHtml(brief.method)}</p><ul>${brief.limitations.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></section>`;
     document.querySelector("#equity-search-form").addEventListener("submit", searchEquity);
     document.querySelector("#equity-scenario-form").addEventListener("submit", calculateEquityScenario);
-    document.querySelector("#equity-export").addEventListener("click", exportEquity);
+    document.querySelector("#equity-export")?.addEventListener("click", exportEquity);
     bindRouteButtons();
   }
 
@@ -610,7 +707,7 @@
     } else if (!hasUploads) {
       action = '<button class="button button-primary" type="button" data-route-target="documents">Open documents</button>';
     }
-    const questionForm = !uploading && (hasUploads || canUseDemo)
+    const questionForm = state.permissions.can_analyze && !uploading && (hasUploads || canUseDemo)
       ? renderQuestionForm(hasUploads ? "uploaded" : "demo", analyzing)
       : "";
     const sourceNames = uploaded ? (state.run.source_documents || []).map((item) =>
@@ -626,12 +723,12 @@
           </div>${sourceNames ? `<details><summary>Files used in this run</summary><ul>${sourceNames}</ul></details>` : ""}
           ${renderRerunChanges(state.run.rerun)}
           ${renderRunRules(state.run)}
-          ${renderQuestionResults(state.run.question_results || [], assistance.configured)}
+          ${renderQuestionResults(state.run.question_results || [], assistance.configured && state.permissions.can_analyze)}
           ${[...(state.run.errors || []), ...(state.run.warnings || [])].map((item) => `<p class="muted">${escapeHtml(item)}</p>`).join("")}</section>`
       : empty("◎", hasUploads ? "Ready for analysis" : "No analysis yet",
           hasUploads ? "Run diligence using the documents already in this workspace." : "Add documents to start an uploaded analysis.");
     pageContent.innerHTML = `<div class="page-heading"><div><h2>Diligence workflow</h2><p>Traceable processing from evidence to human-reviewed report.</p></div>
-      ${action}</div>${renderLocalModelSettings(assistance.local)}${state.run ? body + questionForm : questionForm + body}`;
+      ${action}</div>${renderLocalModelSettings(state.permissions.can_analyze ? assistance.local : null)}${state.run ? body + questionForm : questionForm + body}`;
     pageContent.querySelector("[data-route-target]")?.addEventListener("click", (event) => route(event.currentTarget.dataset.routeTarget));
     pageContent.querySelector("#diligence-questions")?.addEventListener("submit", startRun);
     pageContent.querySelector("#local-model-settings")?.addEventListener("submit", async (event) => {
@@ -710,7 +807,7 @@
       <p>${rerun.searched_count} ${rerun.searched_count === 1 ? "question" : "questions"} searched · ${rerun.reused_count} reused · ${rerun.removed_questions.length} removed</p>
       ${removed ? `<details><summary>Removed questions</summary><ul>${removed}</ul></details>` : ""}
       ${changes ? `<details><summary>Finding changes</summary><ul>${changes}</ul></details>` : "<p>No finding changes.</p>"}
-      ${rerun.previous_report_available ? '<button type="button" class="button button-secondary" id="previous-report">Download previous report</button>' : ""}
+      ${rerun.previous_report_available && state.permissions.can_export ? '<button type="button" class="button button-secondary" id="previous-report">Download previous report</button>' : ""}
     </section>`;
   }
 
@@ -1250,6 +1347,10 @@
       if (revision !== viewRevision) return;
       state.aiPolicy = policy;
     }
+    if (state.run.review_required && !state.permissions.can_review) {
+      pageContent.innerHTML = empty("✓", "Reviewer sign-off pending", "An assigned reviewer can record the outstanding decisions.");
+      return;
+    }
     const required = state.run.review_required;
     const findingDecisions = pendingFindings(state.run).map((finding) => `
       <article class="review-decision" data-finding-id="${escapeHtml(finding.finding_id)}">
@@ -1428,16 +1529,18 @@
       bindRouteButtons();
       return;
     }
-    if (!state.report) {
-      pageContent.innerHTML = loading("Loading reviewed report…");
-      try {
-        const report = await api(`/pilot/deals/${state.deal.deal_id}/runs/${state.run.run_id}/report`);
-        if (revision !== viewRevision) return;
-        state.report = report;
-      } catch (failure) {
-        if (revision === viewRevision) pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
-        return;
-      }
+    pageContent.innerHTML = loading("Loading reviewed report…");
+    try {
+      const path = `/pilot/deals/${state.deal.deal_id}`;
+      const [report, permissions] = await Promise.all([
+        api(`${path}/runs/${state.run.run_id}/report`), api(`${path}/permissions`),
+      ]);
+      if (revision !== viewRevision) return;
+      state.report = report;
+      state.permissions = permissions;
+    } catch (failure) {
+      if (revision === viewRevision) pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+      return;
     }
     const report = state.report.report;
     const citationCount = report.sections.reduce((total, section) => total + section.findings.reduce((sectionTotal, finding) => sectionTotal + finding.citations.length, 0), 0);
@@ -1445,10 +1548,10 @@
     const reviewedFindings = Object.fromEntries(state.run.findings.map((finding) => [finding.finding_id, finding]));
     pageContent.innerHTML = `
       <div class="page-heading"><div><h2>${escapeHtml(report.target_name)} diligence report</h2><p>Evidence-linked output · ${escapeHtml(report.status)} · human reviewed</p></div>${status(state.run.status)}</div>
-      <section class="panel export-panel">
+      ${state.permissions.can_export ? `<section class="panel export-panel">
         <div><h3>Reviewed export package</h3><p class="muted">Download the professional PDF report or the Excel findings register and financial schedules. Both are generated from this exact released state.</p></div>
         <div class="export-actions"><button id="download-report" class="button button-primary" type="button">Download PDF report</button><button id="download-workbook" class="button button-secondary" type="button">Download Excel workbook</button></div>
-      </section>
+      </section>` : '<p class="muted">A deal administrator can grant permission to export this report.</p>'}
       <section class="stats report-validation">
         ${stat("Final findings", state.run.finding_count)}
         ${stat("Citation instances", citationCount)}
@@ -1461,8 +1564,8 @@
         ${report.sections.map((section) => `<article class="report-section"><h3>${escapeHtml(section.title)}</h3><p>${escapeHtml(section.narrative)}</p>${section.findings.map((finding, index) => `<details class="report-finding"><summary><strong>${index + 1}. ${escapeHtml(finding.title)}</strong><span class="severity severity-${escapeHtml(finding.severity)}">${escapeHtml(finding.severity)}</span></summary><p>${escapeHtml(finding.narrative)}</p><p><strong>Support:</strong> ${escapeHtml(pretty(finding.support_status))} · <strong>Review:</strong> ${escapeHtml(pretty(reviewedFindings[finding.finding_id]?.analyst_review_status || "not recorded"))}${finding.uncertainty ? ` · <strong>Uncertainty:</strong> ${escapeHtml(finding.uncertainty)}` : ""}</p><div class="report-citations">${finding.citations.map((citation) => `<blockquote><strong>${escapeHtml(citation.evidence_id)}</strong> · ${escapeHtml(citation.document_id || "External source")} · ${escapeHtml(citation.locator)}${citation.source_excerpt ? `<br>${escapeHtml(citation.source_excerpt)}` : ""}</blockquote>`).join("")}</div></details>`).join("")}<p><strong>${section.findings.length}</strong> findings · <strong>${section.request_ids.length}</strong> requests</p></article>`).join("")}
         <article class="report-section"><h3>Limitations</h3>${report.limitations.map((item) => `<p>• ${escapeHtml(item)}</p>`).join("")}</article>
       </section>`;
-    document.querySelector("#download-report").addEventListener("click", (event) => downloadExport("report.pdf", event.currentTarget));
-    document.querySelector("#download-workbook").addEventListener("click", (event) => downloadExport("workbook.xlsx", event.currentTarget));
+    document.querySelector("#download-report")?.addEventListener("click", (event) => downloadExport("report.pdf", event.currentTarget));
+    document.querySelector("#download-workbook")?.addEventListener("click", (event) => downloadExport("workbook.xlsx", event.currentTarget));
   }
 
   async function downloadExport(kind, button, runId = state.run.run_id) {

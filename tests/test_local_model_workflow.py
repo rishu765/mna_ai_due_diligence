@@ -196,24 +196,27 @@ def test_picker_checks_build_memory_and_persists_per_user(
         )
         for name in ("a", "b")
     )
+    approved = frozenset((row.name, row.digest) for row in qualified)
     runtime = TestRuntime()
     database = tmp_path / "models.sqlite3"
     settings = LocalModels(runtime, database, qualified)
-    assert settings.resolve("first")[1]["selected"] == "local:a"
+    assert settings.resolve("first", frozenset())[0] is None
+    assert settings.resolve("first", frozenset({("local:b", "b" * 64)}))[1]["selected"] == "local:b"
+    assert settings.resolve("first", approved)[1]["selected"] == "local:a"
     settings.save("first", ModelPreference(mode="manual", name="local:b"))
     restarted = LocalModels(runtime, database, qualified)
-    assert restarted.resolve("first")[1]["selected"] == "local:b"
-    assert restarted.resolve("second")[1]["selected"] == "local:a"
+    assert restarted.resolve("first", approved)[1]["selected"] == "local:b"
+    assert restarted.resolve("second", approved)[1]["selected"] == "local:a"
     runtime.tags["local:b"] = "c" * 64
-    assert restarted.resolve("first")[0] is None
-    assert restarted.resolve("second")[0] is not None
+    assert restarted.resolve("first", approved)[0] is None
+    assert restarted.resolve("second", approved)[0] is not None
     monkeypatch.setattr("ma_due_diligence.api.local_models.available_ram_mib", lambda: 800)
-    assert restarted.resolve("second")[0] is None
+    assert restarted.resolve("second", approved)[0] is None
     runtime.loaded = [{"name": "local:a", "digest": "a" * 64, "context_length": 4096}]
-    assert restarted.resolve("second")[1]["selected"] == "local:a"
+    assert restarted.resolve("second", approved)[1]["selected"] == "local:a"
     runtime.loaded[0]["context_length"] = 2048
-    assert restarted.resolve("second")[0] is None
+    assert restarted.resolve("second", approved)[0] is None
     runtime.fail = True
-    assert "unavailable" in str(restarted.resolve("second")[1]["reason"])
+    assert "unavailable" in str(restarted.resolve("second", approved)[1]["reason"])
     with pytest.raises(ValueError, match="loopback"):
         Ollama("https://external.example")
