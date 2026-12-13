@@ -17,7 +17,8 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 RUN python -m pip install --no-cache-dir . && \
-    mkdir -p /data /data-root && chown madd:madd /data /data-root
+    mkdir -p /data /data-root /backups && \
+    chown madd:madd /data /data-root /backups && chmod 0700 /backups
 
 USER madd
 EXPOSE 8000
