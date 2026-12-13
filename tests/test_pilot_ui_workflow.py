@@ -817,7 +817,7 @@ def test_latest_run_is_rehydrated_after_application_restart(
 
 
 def test_reviewer_can_run_review_and_retrieve_report_through_pilot_api(tmp_path: Path) -> None:
-    client, token, _ = _setup(tmp_path, DealRole.REVIEWER)
+    client, token, database = _setup(tmp_path, DealRole.REVIEWER)
     headers = _headers(token)
 
     assert client.get("/pilot/deals/deal-a/runs/latest", headers=headers).status_code == 204
@@ -914,6 +914,15 @@ def test_reviewer_can_run_review_and_retrieve_report_through_pilot_api(tmp_path:
     assert report.status_code == 200
     assert report.json()["report"]["target_name"] == "SecureTech"
     assert any("remains unverified" in line for line in report.json()["report"]["limitations"])
+
+    record = database.get_run("deal-a", paused["run_id"])
+    assert record is not None
+    # Model the checkpoint getting ahead of the durable record after an interrupted write.
+    database.save_run(replace(record, state={**record.state, "report_available": False}))
+    path = f"/pilot/deals/deal-a/runs/{paused['run_id']}"
+    assert client.get(path, headers=headers).json()["report_available"] is False
+    for suffix in ("/report", "/exports/report.pdf", "/exports/workbook.xlsx"):
+        assert client.get(f"{path}{suffix}", headers=headers).status_code == 409
 
 
 def test_review_rejects_partial_finding_disposition_without_history(tmp_path: Path) -> None:

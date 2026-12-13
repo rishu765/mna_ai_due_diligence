@@ -193,15 +193,24 @@ class PilotRunService:
         )
 
     def state(self, *, deal_id: str, run_id: str) -> WorkflowState:
-        if self._database.get_run(deal_id, run_id) is None:
+        record = self._database.get_run(deal_id, run_id)
+        if record is None:
             raise KeyError(f"run not found: {run_id}")
-        return self._application.state(thread_id=run_id)
+        return self._load_state(record)
+
+    def _load_state(self, record: PilotRunRecord) -> WorkflowState:
+        state = self._application.state(thread_id=record.run_id)
+        # A graph checkpoint can get ahead of the transaction that records review events.
+        if state.get("report") is not None and record.state.get("report_available") is not True:
+            state = state.copy()
+            state.pop("report")
+        return state
 
     def latest_state(self, *, deal_id: str) -> tuple[str, WorkflowState] | None:
         record = self._database.get_latest_run(deal_id)
         if record is None:
             return None
-        state = self._application.state(thread_id=record.run_id)
+        state = self._load_state(record)
         if not state:
             raise RuntimeError(f"workflow checkpoint is unavailable for run {record.run_id}")
         return record.run_id, state
