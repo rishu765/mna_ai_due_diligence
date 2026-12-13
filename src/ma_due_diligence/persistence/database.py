@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import cast
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from ma_due_diligence.deal_rules import (
     DEFAULT_POLICY,
@@ -228,18 +232,58 @@ ON pilot_review_events(deal_id, run_id, sequence);
 CREATE INDEX IF NOT EXISTS idx_pilot_review_events_subject
 ON pilot_review_events(deal_id, run_id, subject_type, subject_id, sequence);
 
-CREATE TRIGGER IF NOT EXISTS pilot_review_events_no_update
-BEFORE UPDATE ON pilot_review_events
-BEGIN
-    SELECT RAISE(ABORT, 'review events are immutable');
-END;
-
 CREATE TRIGGER IF NOT EXISTS pilot_review_events_no_delete
 BEFORE DELETE ON pilot_review_events
 BEGIN
     SELECT RAISE(ABORT, 'review events are immutable');
 END;
 """
+
+
+_REVIEW_UPDATE_GUARD = """
+CREATE TRIGGER IF NOT EXISTS pilot_review_events_no_update
+BEFORE UPDATE ON pilot_review_events
+BEGIN
+    SELECT RAISE(ABORT, 'review events are immutable');
+END
+"""
+
+_PROTECTED_FIELDS = (
+    ("pilot_deals", "deal_id", ("notes",)),
+    ("pilot_documents", "document_id", ("original_filename", "metadata_json")),
+    ("pilot_document_chunks", "chunk_id", ("chunk_text", "metadata_json")),
+    ("pilot_runs", "run_id", ("state_json",)),
+    ("pilot_artifacts", "artifact_id", ("payload_json",)),
+    (
+        "pilot_review_events",
+        "event_id",
+        ("rationale", "prior_state_json", "resulting_state_json", "metadata_json"),
+    ),
+    ("pilot_audit_events", "event_id", ("detail_json",)),
+)
+
+
+class _ProtectedFields:
+    def __init__(self, key: bytes | None) -> None:
+        self.cipher = None if key is None else AESGCM(key)
+
+    def seal(self, field: str, row_id: str, value: str | None) -> str | bytes | None:
+        if self.cipher is None or value is None:
+            return value
+        nonce = os.urandom(12)
+        context = f"deallens:sqlite:v1:{field}:{row_id}".encode()
+        return nonce + self.cipher.encrypt(nonce, value.encode(), context)
+
+    def read(self, field: str, row_id: str, value: str | bytes) -> str:
+        if self.cipher is None and isinstance(value, str):
+            return value
+        if self.cipher is None or not isinstance(value, bytes) or len(value) < 28:
+            raise ValueError("Protected DealLens data requires its configured key and ciphertext.")
+        context = f"deallens:sqlite:v1:{field}:{row_id}".encode()
+        try:
+            return self.cipher.decrypt(value[:12], value[12:], context).decode()
+        except InvalidTag as error:
+            raise ValueError("Protected DealLens data failed authentication.") from error
 
 
 class PersistenceConflictError(RuntimeError):
@@ -249,7 +293,8 @@ class PersistenceConflictError(RuntimeError):
 class PilotDatabase:
     """Deal-scoped repository backed by a single SQLite database file."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, content_key: bytes | None = None) -> None:
+        self._fields = _ProtectedFields(content_key)
         self._path = path.resolve()
         self._path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -278,6 +323,7 @@ class PilotDatabase:
                 (3,),
             )
             connection.executescript(_SCHEMA_V4)
+            connection.execute(_REVIEW_UPDATE_GUARD)
             connection.execute(
                 "INSERT OR IGNORE INTO pilot_schema_migrations(version, applied_at) "
                 "VALUES (4, datetime('now'))"
@@ -287,6 +333,45 @@ class PilotDatabase:
                 "INSERT OR IGNORE INTO pilot_schema_migrations(version, applied_at) "
                 "VALUES (?, datetime('now'))",
                 (_SCHEMA_VERSION,),
+            )
+
+        if self._fields.cipher is not None:
+            self._protect_existing_content()
+
+    def _protect_existing_content(self) -> None:
+        with self._connection() as connection:
+            connection.execute("PRAGMA secure_delete = ON")
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS pilot_content_protection "
+                "(id INTEGER PRIMARY KEY CHECK (id = 1), key_check BLOB NOT NULL, "
+                "cleanup_pending INTEGER NOT NULL)"
+            )
+            marker = connection.execute(
+                "SELECT key_check, cleanup_pending FROM pilot_content_protection WHERE id = 1"
+            ).fetchone()
+            if marker is None:
+                connection.create_function("seal_content", 3, self._fields.seal)
+                connection.execute("DROP TRIGGER IF EXISTS pilot_review_events_no_update")
+                for table, key, columns in _PROTECTED_FIELDS:
+                    assignments = ", ".join(
+                        f"{column} = seal_content('{table}.{column}', {key}, {column})"
+                        for column in columns
+                    )
+                    connection.execute(f"UPDATE {table} SET {assignments}")
+                connection.execute(_REVIEW_UPDATE_GUARD)
+                connection.execute(
+                    "INSERT INTO pilot_content_protection VALUES (1, ?, 1)",
+                    (self._fields.seal("key_check", "1", "deallens"),),
+                )
+            elif not marker["cleanup_pending"]:
+                return
+            connection.commit()
+            connection.execute("VACUUM")
+            if connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] != 0:
+                raise RuntimeError("Could not finish cleaning the previous plaintext SQLite WAL.")
+            connection.execute(
+                "UPDATE pilot_content_protection SET cleanup_pending = 0 WHERE id = 1"
             )
 
     def schema_version(self) -> int:
@@ -325,7 +410,7 @@ class PilotDatabase:
                         record.materiality_threshold,
                         record.unit,
                         _json_dumps(list(record.workstreams)),
-                        record.notes,
+                        self._fields.seal("pilot_deals.notes", record.deal_id, record.notes),
                         record.status.value,
                         record.created_by,
                         record.created_at.isoformat(),
@@ -341,7 +426,7 @@ class PilotDatabase:
                 "SELECT * FROM pilot_deals WHERE deal_id = ?",
                 (deal_id,),
             ).fetchone()
-        return None if row is None else _deal_from_row(row)
+        return None if row is None else _deal_from_row(row, self._fields)
 
     def list_deals_for_user(self, user_id: str) -> tuple[PilotDealRecord, ...]:
         with self._connection() as connection:
@@ -355,14 +440,14 @@ class PilotDatabase:
                 """,
                 (user_id,),
             ).fetchall()
-        return tuple(_deal_from_row(row) for row in rows)
+        return tuple(_deal_from_row(row, self._fields) for row in rows)
 
     def list_deals(self) -> tuple[PilotDealRecord, ...]:
         with self._connection() as connection:
             rows = connection.execute(
                 "SELECT * FROM pilot_deals ORDER BY updated_at DESC, deal_id"
             ).fetchall()
-        return tuple(_deal_from_row(row) for row in rows)
+        return tuple(_deal_from_row(row, self._fields) for row in rows)
 
     def create_user(self, user: PilotUser) -> None:
         try:
@@ -548,14 +633,22 @@ class PilotDatabase:
                     (
                         record.document_id,
                         record.deal_id,
-                        record.original_filename,
+                        self._fields.seal(
+                            "pilot_documents.original_filename",
+                            record.document_id,
+                            record.original_filename,
+                        ),
                         record.storage_key,
                         record.plaintext_sha256,
                         record.plaintext_size_bytes,
                         record.encrypted_size_bytes,
                         record.content_type,
                         record.status.value,
-                        _json_dumps(record.metadata),
+                        self._fields.seal(
+                            "pilot_documents.metadata_json",
+                            record.document_id,
+                            _json_dumps(record.metadata),
+                        ),
                         record.created_by,
                         record.created_at.isoformat(),
                     ),
@@ -589,14 +682,22 @@ class PilotDatabase:
                     (
                         record.document_id,
                         record.deal_id,
-                        record.original_filename,
+                        self._fields.seal(
+                            "pilot_documents.original_filename",
+                            record.document_id,
+                            record.original_filename,
+                        ),
                         record.storage_key,
                         record.plaintext_sha256,
                         record.plaintext_size_bytes,
                         record.encrypted_size_bytes,
                         record.content_type,
                         record.status.value,
-                        _json_dumps(record.metadata),
+                        self._fields.seal(
+                            "pilot_documents.metadata_json",
+                            record.document_id,
+                            _json_dumps(record.metadata),
+                        ),
                         record.created_by,
                         record.created_at.isoformat(),
                     ),
@@ -615,7 +716,11 @@ class PilotDatabase:
                         event.action,
                         event.object_type,
                         event.object_id,
-                        _json_dumps(event.detail),
+                        self._fields.seal(
+                            "pilot_audit_events.detail_json",
+                            event.event_id,
+                            _json_dumps(event.detail),
+                        ),
                         event.occurred_at.isoformat(),
                     ),
                 )
@@ -630,7 +735,7 @@ class PilotDatabase:
                 "SELECT * FROM pilot_documents WHERE deal_id = ? AND document_id = ?",
                 (deal_id, document_id),
             ).fetchone()
-        return None if row is None else _document_from_row(row)
+        return None if row is None else _document_from_row(row, self._fields)
 
     def list_documents_by_checksum(
         self,
@@ -646,7 +751,7 @@ class PilotDatabase:
                 """,
                 (deal_id, plaintext_sha256.casefold()),
             ).fetchall()
-        return tuple(_document_from_row(row) for row in rows)
+        return tuple(_document_from_row(row, self._fields) for row in rows)
 
     def list_documents(self, deal_id: str) -> tuple[StoredDocumentRecord, ...]:
         with self._connection() as connection:
@@ -658,7 +763,7 @@ class PilotDatabase:
                 """,
                 (deal_id,),
             ).fetchall()
-        return tuple(_document_from_row(row) for row in rows)
+        return tuple(_document_from_row(row, self._fields) for row in rows)
 
     def update_document_processing(
         self,
@@ -681,7 +786,11 @@ class PilotDatabase:
                 """,
                 (
                     record.status.value,
-                    _json_dumps(record.metadata),
+                    self._fields.seal(
+                        "pilot_documents.metadata_json",
+                        record.document_id,
+                        _json_dumps(record.metadata),
+                    ),
                     record.deal_id,
                     record.document_id,
                 ),
@@ -699,6 +808,7 @@ class PilotDatabase:
                     raise ValueError("persisted chunk index must be a nonnegative integer")
                 if not isinstance(chunk_text, str) or not chunk_text.strip():
                     raise ValueError("persisted chunk text must not be blank")
+                chunk_id = f"{record.document_id}:chunk:{chunk_index}"
                 connection.execute(
                     """
                     INSERT INTO pilot_document_chunks (
@@ -706,12 +816,14 @@ class PilotDatabase:
                     ) VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        f"{record.document_id}:chunk:{chunk_index}",
+                        chunk_id,
                         record.deal_id,
                         record.document_id,
                         chunk_index,
-                        chunk_text,
-                        _json_dumps(chunk),
+                        self._fields.seal("pilot_document_chunks.chunk_text", chunk_id, chunk_text),
+                        self._fields.seal(
+                            "pilot_document_chunks.metadata_json", chunk_id, _json_dumps(chunk)
+                        ),
                     ),
                 )
             connection.execute(
@@ -728,7 +840,9 @@ class PilotDatabase:
                     event.action,
                     event.object_type,
                     event.object_id,
-                    _json_dumps(event.detail),
+                    self._fields.seal(
+                        "pilot_audit_events.detail_json", event.event_id, _json_dumps(event.detail)
+                    ),
                     event.occurred_at.isoformat(),
                 ),
             )
@@ -741,19 +855,26 @@ class PilotDatabase:
         with self._connection() as connection:
             rows = connection.execute(
                 """
-                SELECT metadata_json
+                SELECT chunk_id, metadata_json
                 FROM pilot_document_chunks
                 WHERE deal_id = ? AND document_id = ?
                 ORDER BY chunk_index
                 """,
                 (deal_id, document_id),
             ).fetchall()
-        return tuple(_json_object(str(row["metadata_json"])) for row in rows)
+        return tuple(
+            _json_object(
+                self._fields.read(
+                    "pilot_document_chunks.metadata_json", row["chunk_id"], row["metadata_json"]
+                )
+            )
+            for row in rows
+        )
 
     def save_run(self, record: PilotRunRecord) -> None:
         try:
             with self._connection() as connection:
-                _save_run(connection, record)
+                _save_run(connection, self._fields, record)
         except sqlite3.IntegrityError as error:
             raise PersistenceConflictError(
                 f"run cannot be stored for deal {record.deal_id}: {record.run_id}"
@@ -765,7 +886,7 @@ class PilotDatabase:
                 "SELECT * FROM pilot_runs WHERE deal_id = ? AND run_id = ?",
                 (deal_id, run_id),
             ).fetchone()
-        return None if row is None else _run_from_row(row)
+        return None if row is None else _run_from_row(row, self._fields)
 
     def get_latest_run(self, deal_id: str) -> PilotRunRecord | None:
         with self._connection() as connection:
@@ -779,7 +900,7 @@ class PilotDatabase:
                 """,
                 (deal_id,),
             ).fetchone()
-        return None if row is None else _run_from_row(row)
+        return None if row is None else _run_from_row(row, self._fields)
 
     def add_artifact(self, record: PilotArtifactRecord) -> None:
         try:
@@ -796,7 +917,11 @@ class PilotDatabase:
                         record.deal_id,
                         record.run_id,
                         record.kind.value,
-                        _json_dumps(record.payload),
+                        self._fields.seal(
+                            "pilot_artifacts.payload_json",
+                            record.artifact_id,
+                            _json_dumps(record.payload),
+                        ),
                         record.schema_version,
                         record.created_at.isoformat(),
                     ),
@@ -831,12 +956,16 @@ class PilotDatabase:
                         record.deal_id,
                         record.run_id,
                         record.kind.value,
-                        _json_dumps(record.payload),
+                        self._fields.seal(
+                            "pilot_artifacts.payload_json",
+                            record.artifact_id,
+                            _json_dumps(record.payload),
+                        ),
                         record.schema_version,
                         record.created_at.isoformat(),
                     ),
                 )
-                _append_audit_event(connection, event)
+                _append_audit_event(connection, self._fields, event)
         except sqlite3.IntegrityError as error:
             raise PersistenceConflictError(
                 f"artifact cannot be stored for deal {record.deal_id}: {record.artifact_id}"
@@ -864,14 +993,14 @@ class PilotDatabase:
             parameters = (deal_id, run_id, kind.value)
         with self._connection() as connection:
             rows = connection.execute(sql, parameters).fetchall()
-        return tuple(_artifact_from_row(row) for row in rows)
+        return tuple(_artifact_from_row(row, self._fields) for row in rows)
 
     def append_review_events(self, events: tuple[PilotReviewEvent, ...]) -> None:
         if not events:
             return
         try:
             with self._connection() as connection:
-                _append_review_events(connection, events)
+                _append_review_events(connection, self._fields, events)
         except sqlite3.IntegrityError as error:
             raise PersistenceConflictError("review events could not be appended") from error
 
@@ -889,9 +1018,9 @@ class PilotDatabase:
             raise ValueError("review audit event must belong to the saved run")
         try:
             with self._connection() as connection:
-                _save_run(connection, record)
-                _append_review_events(connection, events)
-                _append_audit_event(connection, audit_event)
+                _save_run(connection, self._fields, record)
+                _append_review_events(connection, self._fields, events)
+                _append_audit_event(connection, self._fields, audit_event)
         except sqlite3.IntegrityError as error:
             raise PersistenceConflictError(
                 f"review result cannot be stored for run {record.run_id}"
@@ -918,12 +1047,12 @@ class PilotDatabase:
                 f"SELECT * FROM pilot_review_events WHERE {' AND '.join(filters)} ORDER BY sequence",
                 tuple(parameters),
             ).fetchall()
-        return tuple(_review_event_from_row(row) for row in rows)
+        return tuple(_review_event_from_row(row, self._fields) for row in rows)
 
     def append_audit_event(self, event: PilotAuditEvent) -> None:
         try:
             with self._connection() as connection:
-                _append_audit_event(connection, event)
+                _append_audit_event(connection, self._fields, event)
         except sqlite3.IntegrityError as error:
             raise PersistenceConflictError(
                 f"audit event cannot be stored for deal {event.deal_id}: {event.event_id}"
@@ -939,7 +1068,7 @@ class PilotDatabase:
                 """,
                 (deal_id,),
             ).fetchall()
-        return tuple(_audit_from_row(row) for row in rows)
+        return tuple(_audit_from_row(row, self._fields) for row in rows)
 
     def deal_rule_policy(self, deal_id: str) -> DealRulePolicy:
         with self._connection() as connection:
@@ -982,7 +1111,7 @@ class PilotDatabase:
                     event.occurred_at.isoformat(),
                 ),
             )
-            _append_audit_event(connection, event)
+            _append_audit_event(connection, self._fields, event)
         return DealRulePolicy(version, rules)
 
     @contextmanager
@@ -993,6 +1122,15 @@ class PilotDatabase:
         connection.execute("PRAGMA busy_timeout = 10000")
         connection.execute("PRAGMA journal_mode = WAL")
         try:
+            protection = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pilot_content_protection'"
+            ).fetchone()
+            if protection is not None:
+                marker = connection.execute(
+                    "SELECT key_check FROM pilot_content_protection WHERE id = 1"
+                ).fetchone()
+                if marker is not None:
+                    self._fields.read("key_check", "1", marker["key_check"])
             with connection:
                 yield connection
         finally:
@@ -1003,7 +1141,9 @@ def _json_dumps(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def _save_run(connection: sqlite3.Connection, record: PilotRunRecord) -> None:
+def _save_run(
+    connection: sqlite3.Connection, fields: _ProtectedFields, record: PilotRunRecord
+) -> None:
     existing = connection.execute(
         "SELECT deal_id, created_at FROM pilot_runs WHERE run_id = ?",
         (record.run_id,),
@@ -1028,7 +1168,7 @@ def _save_run(connection: sqlite3.Connection, record: PilotRunRecord) -> None:
             record.deal_id,
             record.status,
             record.review_policy,
-            _json_dumps(record.state),
+            fields.seal("pilot_runs.state_json", record.run_id, _json_dumps(record.state)),
             record.created_by,
             created_at,
             record.updated_at.isoformat(),
@@ -1038,6 +1178,7 @@ def _save_run(connection: sqlite3.Connection, record: PilotRunRecord) -> None:
 
 def _append_review_events(
     connection: sqlite3.Connection,
+    fields: _ProtectedFields,
     events: tuple[PilotReviewEvent, ...],
 ) -> None:
     for event in events:
@@ -1059,16 +1200,28 @@ def _append_review_events(
                 event.event_type.value,
                 event.actor_id,
                 event.actor_display_name,
-                event.rationale,
-                _json_dumps(event.prior_state),
-                _json_dumps(event.resulting_state),
-                _json_dumps(event.metadata),
+                fields.seal("pilot_review_events.rationale", event.event_id, event.rationale),
+                fields.seal(
+                    "pilot_review_events.prior_state_json",
+                    event.event_id,
+                    _json_dumps(event.prior_state),
+                ),
+                fields.seal(
+                    "pilot_review_events.resulting_state_json",
+                    event.event_id,
+                    _json_dumps(event.resulting_state),
+                ),
+                fields.seal(
+                    "pilot_review_events.metadata_json", event.event_id, _json_dumps(event.metadata)
+                ),
                 event.occurred_at.isoformat(),
             ),
         )
 
 
-def _append_audit_event(connection: sqlite3.Connection, event: PilotAuditEvent) -> None:
+def _append_audit_event(
+    connection: sqlite3.Connection, fields: _ProtectedFields, event: PilotAuditEvent
+) -> None:
     connection.execute(
         """
         INSERT INTO pilot_audit_events (
@@ -1083,7 +1236,9 @@ def _append_audit_event(connection: sqlite3.Connection, event: PilotAuditEvent) 
             event.action,
             event.object_type,
             event.object_id,
-            _json_dumps(event.detail),
+            fields.seal(
+                "pilot_audit_events.detail_json", event.event_id, _json_dumps(event.detail)
+            ),
             event.occurred_at.isoformat(),
         ),
     )
@@ -1103,7 +1258,7 @@ def _string_list(payload: str) -> tuple[str, ...]:
     return tuple(cast(list[str], decoded))
 
 
-def _deal_from_row(row: sqlite3.Row) -> PilotDealRecord:
+def _deal_from_row(row: sqlite3.Row, fields: _ProtectedFields) -> PilotDealRecord:
     return PilotDealRecord(
         deal_id=str(row["deal_id"]),
         name=str(row["name"]),
@@ -1117,7 +1272,9 @@ def _deal_from_row(row: sqlite3.Row) -> PilotDealRecord:
         ),
         unit=str(row["unit"]),
         workstreams=_string_list(str(row["workstreams_json"])),
-        notes=None if row["notes"] is None else str(row["notes"]),
+        notes=None
+        if row["notes"] is None
+        else fields.read("pilot_deals.notes", row["deal_id"], row["notes"]),
         status=DealStatus(str(row["status"])),
         created_by=str(row["created_by"]),
         created_at=datetime.fromisoformat(str(row["created_at"])),
@@ -1125,49 +1282,55 @@ def _deal_from_row(row: sqlite3.Row) -> PilotDealRecord:
     )
 
 
-def _document_from_row(row: sqlite3.Row) -> StoredDocumentRecord:
+def _document_from_row(row: sqlite3.Row, fields: _ProtectedFields) -> StoredDocumentRecord:
     return StoredDocumentRecord(
         document_id=str(row["document_id"]),
         deal_id=str(row["deal_id"]),
-        original_filename=str(row["original_filename"]),
+        original_filename=fields.read(
+            "pilot_documents.original_filename", row["document_id"], row["original_filename"]
+        ),
         storage_key=str(row["storage_key"]),
         plaintext_sha256=str(row["plaintext_sha256"]),
         plaintext_size_bytes=int(row["plaintext_size_bytes"]),
         encrypted_size_bytes=int(row["encrypted_size_bytes"]),
         content_type=str(row["content_type"]),
         status=StoredDocumentStatus(str(row["status"])),
-        metadata=_json_object(str(row["metadata_json"])),
+        metadata=_json_object(
+            fields.read("pilot_documents.metadata_json", row["document_id"], row["metadata_json"])
+        ),
         created_by=str(row["created_by"]),
         created_at=datetime.fromisoformat(str(row["created_at"])),
     )
 
 
-def _run_from_row(row: sqlite3.Row) -> PilotRunRecord:
+def _run_from_row(row: sqlite3.Row, fields: _ProtectedFields) -> PilotRunRecord:
     return PilotRunRecord(
         run_id=str(row["run_id"]),
         deal_id=str(row["deal_id"]),
         status=str(row["status"]),
         review_policy=str(row["review_policy"]),
-        state=_json_object(str(row["state_json"])),
+        state=_json_object(fields.read("pilot_runs.state_json", row["run_id"], row["state_json"])),
         created_by=str(row["created_by"]),
         created_at=datetime.fromisoformat(str(row["created_at"])),
         updated_at=datetime.fromisoformat(str(row["updated_at"])),
     )
 
 
-def _artifact_from_row(row: sqlite3.Row) -> PilotArtifactRecord:
+def _artifact_from_row(row: sqlite3.Row, fields: _ProtectedFields) -> PilotArtifactRecord:
     return PilotArtifactRecord(
         artifact_id=str(row["artifact_id"]),
         deal_id=str(row["deal_id"]),
         run_id=str(row["run_id"]),
         kind=ArtifactKind(str(row["kind"])),
-        payload=_json_object(str(row["payload_json"])),
+        payload=_json_object(
+            fields.read("pilot_artifacts.payload_json", row["artifact_id"], row["payload_json"])
+        ),
         schema_version=int(row["schema_version"]),
         created_at=datetime.fromisoformat(str(row["created_at"])),
     )
 
 
-def _review_event_from_row(row: sqlite3.Row) -> PilotReviewEvent:
+def _review_event_from_row(row: sqlite3.Row, fields: _ProtectedFields) -> PilotReviewEvent:
     return PilotReviewEvent(
         event_id=str(row["event_id"]),
         deal_id=str(row["deal_id"]),
@@ -1177,15 +1340,27 @@ def _review_event_from_row(row: sqlite3.Row) -> PilotReviewEvent:
         event_type=PilotReviewEventType(str(row["event_type"])),
         actor_id=str(row["actor_id"]),
         actor_display_name=str(row["actor_display_name"]),
-        rationale=str(row["rationale"]),
-        prior_state=_json_object(str(row["prior_state_json"])),
-        resulting_state=_json_object(str(row["resulting_state_json"])),
-        metadata=_json_object(str(row["metadata_json"])),
+        rationale=fields.read("pilot_review_events.rationale", row["event_id"], row["rationale"]),
+        prior_state=_json_object(
+            fields.read(
+                "pilot_review_events.prior_state_json", row["event_id"], row["prior_state_json"]
+            )
+        ),
+        resulting_state=_json_object(
+            fields.read(
+                "pilot_review_events.resulting_state_json",
+                row["event_id"],
+                row["resulting_state_json"],
+            )
+        ),
+        metadata=_json_object(
+            fields.read("pilot_review_events.metadata_json", row["event_id"], row["metadata_json"])
+        ),
         occurred_at=datetime.fromisoformat(str(row["occurred_at"])),
     )
 
 
-def _audit_from_row(row: sqlite3.Row) -> PilotAuditEvent:
+def _audit_from_row(row: sqlite3.Row, fields: _ProtectedFields) -> PilotAuditEvent:
     return PilotAuditEvent(
         event_id=str(row["event_id"]),
         deal_id=str(row["deal_id"]),
@@ -1193,7 +1368,9 @@ def _audit_from_row(row: sqlite3.Row) -> PilotAuditEvent:
         action=str(row["action"]),
         object_type=str(row["object_type"]),
         object_id=str(row["object_id"]),
-        detail=_json_object(str(row["detail_json"])),
+        detail=_json_object(
+            fields.read("pilot_audit_events.detail_json", row["event_id"], row["detail_json"])
+        ),
         occurred_at=datetime.fromisoformat(str(row["occurred_at"])),
     )
 

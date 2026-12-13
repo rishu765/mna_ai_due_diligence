@@ -167,7 +167,7 @@ class PilotRunService:
             snapshots = finding_snapshots(coordinator.findings, corpus, demo=demo)
         return RerunBaseline(
             run_id=run_id,
-            report_available="report" in state,
+            report_available=report_is_releasable(state),
             retrieval_signature=state.get("retrieval_signature"),
             chunks=chunk_keys(corpus, demo=demo),
             questions=state.get("questions", ()),
@@ -262,6 +262,21 @@ class PilotRunService:
         for directory in self._fixture_directories.values():
             directory.cleanup()
         self._fixture_directories.clear()
+
+
+def report_is_releasable(state: WorkflowState) -> bool:
+    request = state.get("review_request")
+    exceptions = {
+        action.subject_id
+        for action in state.get("review_actions", ())
+        if action.subject_type == "missing_information"
+        and action.action is ReviewActionType.ACCEPT_INFORMATION_EXCEPTION
+    }
+    return (
+        state.get("status") in {WorkflowStatus.COMPLETED, WorkflowStatus.COMPLETED_WITH_WARNINGS}
+        and state.get("report") is not None
+        and (request is None or set(request.missing_item_ids).issubset(exceptions))
+    )
 
 
 def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
@@ -412,10 +427,19 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
         "review_reasons": [] if request is None else list(request.reasons),
         "review_finding_ids": [] if request is None else list(request.finding_ids),
         "review_conflict_ids": [] if request is None else list(request.conflict_ids),
+        "review_information_items": [
+            {
+                "item_id": item.missing_item_id,
+                "title": item.requested_item,
+                "reason": item.reason_needed,
+            }
+            for item in (() if coordinator is None else coordinator.missing_information)
+            if request is not None and item.missing_item_id in request.missing_item_ids
+        ],
         "warnings": list(state.get("warnings", ())),
         "errors": [item.message for item in state.get("errors", ())],
         "financial": financial_payload,
-        "report_available": state.get("report") is not None,
+        "report_available": report_is_releasable(state),
         "review_action_count": len(state.get("review_actions", ())) + len(carried),
     }
 
@@ -453,7 +477,7 @@ def _state_summary(state: WorkflowState) -> dict[str, object]:
         "review_reasons": [] if request is None else list(request.reasons),
         "warning_count": len(state.get("warnings", ())),
         "error_count": len(state.get("errors", ())),
-        "report_available": state.get("report") is not None,
+        "report_available": report_is_releasable(state),
     }
 
 
@@ -468,6 +492,7 @@ _REVIEW_EVENT_TYPE = {
     ReviewActionType.MARK_NONMATERIAL: PilotReviewEventType.EDITED,
     ReviewActionType.REQUEST_MORE_EVIDENCE: PilotReviewEventType.INFORMATION_REQUESTED,
     ReviewActionType.RESOLVE_CONFLICT: PilotReviewEventType.CONFLICT_RESOLVED,
+    ReviewActionType.ACCEPT_INFORMATION_EXCEPTION: PilotReviewEventType.INFORMATION_EXCEPTION_ACCEPTED,
 }
 
 

@@ -310,6 +310,7 @@ class ReviewActionType(StrEnum):
     ACCEPT_ADJUSTMENT = "accept_adjustment"
     REJECT_ADJUSTMENT = "reject_adjustment"
     RESOLVE_CONFLICT = "resolve_conflict"
+    ACCEPT_INFORMATION_EXCEPTION = "accept_information_exception"
     MARK_NONMATERIAL = "mark_nonmaterial"
     REQUEST_MORE_EVIDENCE = "request_more_evidence"
 
