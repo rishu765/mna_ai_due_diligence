@@ -1,0 +1,212 @@
+from pathlib import Path
+
+import pytest
+
+from ma_due_diligence.api.local_models import LocalModels, ModelPreference, Ollama, QualifiedModel
+from ma_due_diligence.api.model_assistance import (
+    ModelAssistanceError,
+    StructuredModelRequest,
+    draft_evidence_selection,
+)
+from ma_due_diligence.api.pilot_rules import DealRulePolicyRequest
+from ma_due_diligence.api.rule_intent import draft_explicit_rule
+
+
+@pytest.fixture
+def policy() -> DealRulePolicyRequest:
+    return DealRulePolicyRequest.model_validate(
+        {
+            "expected_version": 3,
+            "rules": [
+                {
+                    "rule_id": f"{party}-concentration",
+                    "title": f"Largest {party} concentration",
+                    "severity": severity,
+                    "enabled": True,
+                    "match": "all",
+                    "conditions": [
+                        {"metric": f"{party}_share", "operator": "gt", "threshold": cutoff}
+                    ],
+                }
+                for party, severity, cutoff in (
+                    ("customer", "high", 25),
+                    ("supplier", "medium", 40),
+                )
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("instruction", "operation"),
+    [
+        (
+            "Add a high-severity enabled rule called 'High adjusted debt' when adjusted net debt exceeds USD 75 million.",
+            "add",
+        ),
+        (
+            "Change the largest-customer rule's threshold from 25% to 35%. Preserve the other settings.",
+            "update",
+        ),
+        ("Disable the supplier concentration rule and keep it available for later use.", "update"),
+        ("Remove the customer concentration rule entirely.", "remove"),
+        ("Flag a deal if its enterprise-value-to-EBITDA multiple exceeds 15x.", "clarify"),
+        ("Raise the concentration threshold to 45%.", "clarify"),
+        (
+            "Add an enabled medium rule called 'Renewal and concentration'. Trigger only if customer concentration is at least 30% AND nearest customer contract expiry is at most 60 days.",
+            "add",
+        ),
+        (
+            "Add an enabled high rule called 'Debt or EBITDA'. Trigger if adjusted net debt exceeds USD 80 million OR diligence-adjusted EBITDA is below USD 20 million.",
+            "add",
+        ),
+        ("Set the largest supplier spend concentration threshold to 125%.", "clarify"),
+        (
+            "Add an enabled high rule called 'Low working capital' where normalized working capital is at most USD 26,500,000.",
+            "add",
+        ),
+        ("Raise customer concentration to 45%.", "update"),
+        ("Change customer concentration from 99% to 45%.", "clarify"),
+        ("Raise customer concentration to 10%.", "clarify"),
+        (
+            "Add a high rule called 'Wrong currency' when adjusted net debt exceeds EUR 75 million.",
+            "clarify",
+        ),
+    ],
+)
+def test_explicit_rule_intent(
+    policy: DealRulePolicyRequest,
+    instruction: str,
+    operation: str,
+) -> None:
+    before = policy.model_dump(mode="json")["rules"]
+    result = draft_explicit_rule(instruction, policy, "USD")
+    assert result["operation"] == operation, result
+    if operation == "clarify":
+        assert result["rules"] == before
+
+
+def test_only_the_requested_threshold_changes(policy: DealRulePolicyRequest) -> None:
+    before = policy.model_dump(mode="json")["rules"]
+    before[0]["conditions"][0]["threshold"] = "45"
+    assert (
+        draft_explicit_rule("Raise customer concentration to 45%.", policy, "USD")["rules"]
+        == before
+    )
+
+
+def test_compound_rule_preserves_logic_and_converts_amounts(policy: DealRulePolicyRequest) -> None:
+    original = policy.model_dump(mode="json")["rules"]
+    result = draft_explicit_rule(
+        "Add an enabled high rule called 'Review funding'. Trigger if "
+        "adjusted net debt exceeds USD 81,500,000 OR normalized working capital is below USD 19 million.",
+        policy,
+        "USD",
+    )
+    assert result["operation"] == "add"
+    rules = DealRulePolicyRequest.model_validate({"expected_version": 3, "rules": result["rules"]})
+    assert rules.model_dump(mode="json")["rules"][:-1] == original
+    created = rules.rules[-1]
+    assert created.match.value == "any"
+    assert [
+        (item.metric.value, item.operator.value, str(item.threshold)) for item in created.conditions
+    ] == [
+        ("adjusted_net_debt", "gt", "81.5"),
+        ("normalized_nwc", "lt", "19"),
+    ]
+
+
+class FixedAnswer:
+    def __init__(self, output: object) -> None:
+        self.output = output
+
+    def generate(self, request: StructuredModelRequest) -> object:
+        assert request.task == "question_answer"
+        return self.output
+
+
+def test_extractive_answer_and_invalid_selection() -> None:
+    evidence = {
+        "E1": {"filename": "fixture", "locator": "p.1", "excerpt": "Q2 revenue was USD 7m."}
+    }
+    answer = draft_evidence_selection(
+        FixedAnswer({"status": "answered", "selections": ["E1.1"]}), "Q2 revenue?", evidence
+    )
+    assert answer == {
+        "status": "answered",
+        "points": [
+            {
+                "text": "Q2 revenue was USD 7m.",
+                "citations": [
+                    {
+                        "source_id": "E1",
+                        "filename": "fixture",
+                        "locator": "p.1",
+                        "quote": "Q2 revenue was USD 7m.",
+                    }
+                ],
+            }
+        ],
+    }
+    for status, ids in (
+        ("answered", ["E2.1"]),
+        ("insufficient", ["E1.1"]),
+        ("conflicting", ["E1.1"]),
+    ):
+        with pytest.raises(ModelAssistanceError):
+            draft_evidence_selection(
+                FixedAnswer({"status": status, "selections": ids}), "Q2?", evidence
+            )
+
+
+class TestRuntime(Ollama):
+    __test__ = False
+
+    def __init__(self) -> None:
+        super().__init__("http://127.0.0.1:11434")
+        self.tags = {"local:a": "a" * 64, "local:b": "b" * 64}
+        self.fail = False
+
+    def installed(self) -> dict[str, str]:
+        if self.fail:
+            raise OSError("unavailable")
+        return self.tags
+
+    def request(
+        self, path: str, body: dict[str, object] | None = None, *, timeout: int = 3
+    ) -> dict[str, object]:
+        assert path == "/api/chat"
+        return {"done_reason": "stop", "message": {"content": '{"source":"A1"}'}}
+
+
+def test_picker_checks_build_memory_and_persists_per_user(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("ma_due_diligence.api.local_models.available_ram_mib", lambda: 4096)
+    qualified = tuple(
+        QualifiedModel(
+            name=f"local:{name}",
+            digest=name * 64,
+            minimum_ram_mib=2048,
+            qualification="Fixture",
+        )
+        for name in ("a", "b")
+    )
+    runtime = TestRuntime()
+    database = tmp_path / "models.sqlite3"
+    settings = LocalModels(runtime, database, qualified)
+    assert settings.resolve("first", probe=True)[1]["selected"] == "local:a"
+    settings.save("first", ModelPreference(mode="manual", name="local:b"))
+    restarted = LocalModels(runtime, database, qualified)
+    assert restarted.resolve("first", probe=True)[1]["selected"] == "local:b"
+    assert restarted.resolve("second")[1]["selected"] == "local:a"
+    runtime.tags["local:b"] = "c" * 64
+    assert restarted.resolve("first")[0] is None
+    assert restarted.resolve("second")[0] is not None
+    monkeypatch.setattr("ma_due_diligence.api.local_models.available_ram_mib", lambda: 800)
+    assert restarted.resolve("second")[0] is None
+    runtime.fail = True
+    assert "unavailable" in str(restarted.resolve("second")[1]["reason"])
+    with pytest.raises(ValueError, match="loopback"):
+        Ollama("https://external.example")

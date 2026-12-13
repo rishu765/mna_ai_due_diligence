@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from pytest import MonkeyPatch
 
+from ma_due_diligence.api.local_models import LocalModels, Ollama, QualifiedModel
 from ma_due_diligence.api.model_assistance import StructuredModel, StructuredModelRequest
 from ma_due_diligence.api.pilot_ai import (
     AiProviderPolicy,
@@ -41,7 +42,11 @@ _DEMO_QUESTIONS = {
 
 
 def _setup(
-    tmp_path: Path, role: DealRole, *, model_assistance: StructuredModel | None = None
+    tmp_path: Path,
+    role: DealRole,
+    *,
+    model_assistance: StructuredModel | None = None,
+    local_models: LocalModels | None = None,
 ) -> tuple[TestClient, str, PilotDatabase]:
     database = PilotDatabase(tmp_path / "pilot.sqlite3")
     database.initialize()
@@ -99,7 +104,14 @@ def _setup(
     )
     client = TestClient(
         create_pilot_app(
-            PilotApiContext(database, auth, runs, ai=ai, model_assistance=model_assistance)
+            PilotApiContext(
+                database,
+                auth,
+                runs,
+                ai=ai,
+                model_assistance=model_assistance,
+                local_models=local_models,
+            )
         )
     )
     login = client.post(
@@ -111,6 +123,105 @@ def _setup(
 
 def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def test_local_picker_answer_and_rules_keep_their_review_boundaries(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    digest = "a" * 64
+    monkeypatch.setattr("ma_due_diligence.api.local_models.available_ram_mib", lambda: 4096)
+
+    class FakeOllama(Ollama):
+        online = True
+
+        def installed(self) -> dict[str, str]:
+            if not self.online:
+                raise OSError("runtime stopped")
+            return {"local:test": digest}
+
+        def request(
+            self, path: str, body: dict[str, object] | None = None, *, timeout: int = 3
+        ) -> dict[str, object]:
+            assert path == "/api/chat"
+            assert body is not None
+            content = (
+                '{"source":"A1"}'
+                if body["keep_alive"] == 0
+                else '{"status":"answered","selections":["S1.1"]}'
+            )
+            return {"done_reason": "stop", "message": {"content": content}}
+
+    adapter = FakeOllama("http://127.0.0.1:11434")
+    local = LocalModels(
+        adapter,
+        tmp_path / "local.sqlite3",
+        (
+            QualifiedModel(
+                name="local:test",
+                digest=digest,
+                minimum_ram_mib=1000,
+                qualification="Test fixture",
+            ),
+        ),
+    )
+    client, token, database = _setup(tmp_path, DealRole.REVIEWER, local_models=local)
+    path = "/pilot/deals/deal-a"
+    headers = _headers(token)
+    assert client.put(f"{path}/assistance", json={"mode": "off"}).status_code == 401
+    assert (
+        client.put(
+            f"{path}/assistance",
+            headers=headers,
+            json={
+                "mode": "manual",
+                "name": "unqualified",
+            },
+        ).status_code
+        == 422
+    )
+    manual = client.put(
+        f"{path}/assistance",
+        headers=headers,
+        json={
+            "mode": "manual",
+            "name": "local:test",
+        },
+    )
+    assert manual.json()["local"]["selected"] == "local:test"
+    run = client.post(
+        f"{path}/runs",
+        headers=headers,
+        json={
+            "questions": [
+                {"workstream": "legal_contractual", "text": "change of control consent"},
+            ]
+        },
+    ).json()
+    endpoint = f"{path}/runs/{run['run_id']}/questions/0/answer"
+    answer = client.post(endpoint, headers=headers)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["model"] == {"name": "local:test", "digest": digest}
+    assert answer.json()["points"][0]["text"] == answer.json()["points"][0]["citations"][0]["quote"]
+    assert database.list_audit_events("deal-a")[-1].action == "question_answer.drafted"
+    assert database.list_review_events("deal-a", run["run_id"]) == ()
+
+    current = client.get(f"{path}/rules", headers=headers).json()
+    draft = client.post(
+        f"{path}/rules/suggest",
+        headers=headers,
+        json={
+            "instruction": "Raise customer concentration to 45%.",
+            "expected_version": current["version"],
+            "rules": current["rules"],
+        },
+    )
+    assert draft.status_code == 200, draft.text
+    assert draft.json()["operation"] == "update"
+    assert database.deal_rule_policy("deal-a").version == current["version"]
+    adapter.online = False
+    assert client.post(endpoint, headers=headers).status_code == 503
+    assert client.get(f"{path}/runs/{run['run_id']}", headers=headers).status_code == 200
 
 
 class FakeStructuredModel:

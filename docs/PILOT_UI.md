@@ -162,3 +162,23 @@ npm test
 - Step 9 subsequently adds complete per-finding dispositions and immutable decision history.
 - Step 10 subsequently adds reviewed PDF and Excel downloads generated from final application state.
 - Deployment, monitoring, backup, and rollback controls are Step 13.
+
+## Local model settings
+
+Set `MADD_LOCAL_MODELS=1` when starting the local pilot to expose model settings in **Analysis** and enable explicit plain-language rule drafts. Set `MADD_OLLAMA_ORIGIN` only if Ollama is on a different loopback port or at `host.docker.internal` from a local Docker container. The adapter sends question passages to the configured local Ollama instance. It uses direct HTTP, blocks redirects, and excludes cloud tags.
+
+The rule editor accepts explicit threshold changes, enabling or disabling a named rule, removing a named rule, and adding supported conditions. For example, "Raise customer concentration to 45%" drafts a change to the matching customer rule, while "Raise concentration to 45%" asks for the exact name. For additions, specify a title, severity, metric, comparison, and a threshold with units. For example, "Add a high rule called 'High adjusted debt' when adjusted net debt exceeds USD 75 million." The preview and publish steps still apply.
+
+### Qualify a local answer model
+
+Use `MADD_LOCAL_MODEL_MANIFEST` to point to a deployment-owned JSON file. Use an empty array while evaluation is underway. Enter builds only once their evidence selection has passed the evaluation, including exact claim support on unseen questions, period and basis checks, conflicts, and abstention. The file contains a ranked array with these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Exact installed Ollama tag |
+| `digest` | Full lowercase SHA-256 digest from Ollama's tags endpoint |
+| `minimum_ram_mib` | Observed free system memory required for this build and context |
+| `minimum_gpu_mib` | Optional validated free NVIDIA GPU memory requirement |
+| `qualification` | Short reference to the evaluation which approved this build |
+
+Auto uses the first matching installed build that fits available memory and passes a small readiness prompt. **Choose model** selects a compatible build for the signed-in user and persists across restarts. **Off** turns off local answer drafting for that user. An unavailable manually selected build stays selected as the preference. The user can choose another build or switch to Auto. An answer draft shows the exact build and the selected source passages. These drafts do not publish a rule, approve a finding, or change the report.

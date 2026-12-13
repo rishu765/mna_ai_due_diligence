@@ -533,7 +533,7 @@
     finally { button.disabled = false; }
   }
 
-  async function renderAnalysis() {
+  async function renderAnalysis(savedAssistance = null) {
     const revision = viewRevision;
     setHeading(`Deals / ${state.deal.name}`, "Analysis");
     const dealId = state.deal.deal_id;
@@ -543,9 +543,7 @@
     try {
       [documents, assistance] = await Promise.all([
         api(`/pilot/deals/${dealId}/documents`),
-        state.run?.question_results?.length
-          ? api(`/pilot/deals/${dealId}/assistance`).catch(() => ({ configured: false }))
-          : { configured: false },
+        savedAssistance ?? api(`/pilot/deals/${dealId}/assistance`).catch(() => ({ configured: false })),
       ]);
     } catch (failure) {
       if (revision === viewRevision) {
@@ -595,13 +593,54 @@
       : empty("◎", hasUploads ? "Ready for analysis" : "No analysis yet",
           hasUploads ? "Run diligence using the documents already in this workspace." : "Add documents to start an uploaded analysis.");
     pageContent.innerHTML = `<div class="page-heading"><div><h2>Diligence workflow</h2><p>Traceable processing from evidence to human-reviewed report.</p></div>
-      ${action}</div>${state.run ? body + questionForm : questionForm + body}`;
+      ${action}</div>${renderLocalModelSettings(assistance.local)}${state.run ? body + questionForm : questionForm + body}`;
     pageContent.querySelector("[data-route-target]")?.addEventListener("click", (event) => route(event.currentTarget.dataset.routeTarget));
     pageContent.querySelector("#diligence-questions")?.addEventListener("submit", startRun);
+    pageContent.querySelector("#local-model-settings")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const choice = new FormData(form).get("model");
+      const [mode, name = ""] = String(choice).split("|");
+      const button = form.querySelector("button");
+      const output = form.querySelector("[role=status]");
+      button.disabled = true;
+      output.textContent = "Checking model settings…";
+      try {
+        const saved = await api(`/pilot/deals/${dealId}/assistance`, {
+          method: "PUT", body: JSON.stringify({ mode, name }),
+        });
+        if (revision === viewRevision) await renderAnalysis(saved);
+      } catch (failure) {
+        output.textContent = failure.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
     pageContent.querySelectorAll("[data-question-answer]").forEach((button) =>
       button.addEventListener("click", requestQuestionAnswer));
     pageContent.querySelector("#previous-report")?.addEventListener("click", (event) =>
       downloadExport("report.pdf", event.currentTarget, state.run.rerun.previous_run_id));
+  }
+
+  function renderLocalModelSettings(config) {
+    if (!config) return "";
+    const option = (value, label, selected) =>
+      `<option value="${escapeHtml(value)}" ${selected ? "selected" : ""}>${escapeHtml(label)}</option>`;
+    const available = config.models.some((model) => model.name === config.name);
+    return `<form id="local-model-settings" class="panel">
+      <h3>Local answer model</h3>
+      <p>${escapeHtml(config.selected ? `${config.selected} · ${config.reason}` : config.reason)}</p>
+      <label>Model<select name="model">
+        ${option("auto", "Auto (recommended)", config.mode === "auto")}
+        ${option("off", "Off", config.mode === "off")}
+        ${config.models.map((model) => option(`manual|${model.name}`, model.name,
+          config.mode === "manual" && config.name === model.name)).join("")}
+        ${config.mode === "manual" && !available
+          ? option(`manual|${config.name}`, `${config.name} (unavailable)`, true) : ""}
+      </select></label>
+      <button type="submit" class="button button-secondary">Save model preference</button>
+      <p role="status"></p>
+    </form>`;
   }
 
   function renderQuestionForm(source, analyzing) {
@@ -661,7 +700,9 @@
     try {
       const answer = await api(path, { method: "POST" });
       const label = { answered: "Draft answer", conflicting: "Conflicting evidence", insufficient: "Insufficient evidence" }[answer.status];
-      output.innerHTML = `<h4>${escapeHtml(label)}</h4>${answer.points.map((point) => `<p>${escapeHtml(point.text)}</p>
+      const attribution = answer.model
+        ? `<p class="muted">${escapeHtml(answer.model.name)} · ${escapeHtml(answer.model.digest.slice(0, 12))}</p>` : "";
+      output.innerHTML = `<h4>${escapeHtml(label)}</h4>${attribution}${answer.points.map((point) => `${answer.model ? "" : `<p>${escapeHtml(point.text)}</p>`}
         ${point.citations.map((citation) => `<blockquote><strong>${escapeHtml(citation.filename)}</strong>
           <small>${escapeHtml(citation.locator)}</small><p>${escapeHtml(citation.quote)}</p></blockquote>`).join("")}`).join("")}`;
     } catch (failure) {

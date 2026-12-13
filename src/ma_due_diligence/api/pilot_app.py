@@ -47,6 +47,7 @@ from .equity_research import (
     ResearchSearchPayload,
     brief_markdown,
 )
+from .local_models import LocalModels, ModelPreference
 from .model_assistance import (
     ModelAssistanceError,
     RuleSuggestionRequest,
@@ -90,6 +91,7 @@ from .pilot_schemas import (
     PilotReviewSubmissionRequest,
     PilotStartRunRequest,
 )
+from .rule_intent import draft_explicit_rule
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +103,7 @@ class PilotApiContext:
     ai: ControlledAiDraftService | None = None
     http_security: PilotHttpSecurityPolicy = field(default_factory=PilotHttpSecurityPolicy)
     model_assistance: StructuredModel | None = None
+    local_models: LocalModels | None = None
 
 
 def create_pilot_app(context: PilotApiContext) -> FastAPI:
@@ -403,9 +406,28 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
     @app.get("/pilot/deals/{deal_id}/assistance")
     def get_assistance_status(
         deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
-    ) -> dict[str, bool]:
+    ) -> dict[str, object]:
         rule_workspace(deal_id, authenticated)
+        if context.local_models is not None:
+            model, settings = context.local_models.resolve(authenticated.user_id)
+            return {"configured": model is not None, "local": settings}
         return {"configured": context.model_assistance is not None}
+
+    @app.put("/pilot/deals/{deal_id}/assistance")
+    def set_assistance_preference(
+        deal_id: str,
+        preference: ModelPreference,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> dict[str, object]:
+        rule_workspace(deal_id, authenticated)
+        if context.local_models is None:
+            raise HTTPException(status_code=503, detail="Local model settings are unavailable.")
+        try:
+            context.local_models.save(authenticated.user_id, preference)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        model, settings = context.local_models.resolve(authenticated.user_id, probe=True)
+        return {"configured": model is not None, "local": settings}
 
     @app.post("/pilot/deals/{deal_id}/runs/{run_id}/questions/{question_index}/answer")
     def answer_question(
@@ -423,11 +445,31 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         if not 0 <= question_index < len(questions):
             raise HTTPException(status_code=404, detail="question not found")
         try:
-            return draft_question_answer(
-                available_model(),
+            names = {item.document_id: item.filename for item in state.get("documents", ())}
+            if context.local_models is None:
+                return draft_question_answer(available_model(), questions[question_index], names)
+            model, settings = context.local_models.resolve(authenticated.user_id, probe=True)
+            if model is None:
+                raise HTTPException(status_code=503, detail=settings["reason"])
+            draft = draft_question_answer(
+                model,
                 questions[question_index],
-                {item.document_id: item.filename for item in state.get("documents", ())},
+                names,
+                extractive=True,
             )
+            context.database.append_audit_event(
+                PilotAuditEvent(
+                    event_id=f"audit-{uuid4().hex}",
+                    deal_id=deal_id,
+                    actor_id=authenticated.user_id,
+                    action="question_answer.drafted",
+                    object_type="question",
+                    object_id=f"{run_id}:{question_index}",
+                    detail={"model": model.name, "digest": model.digest, "status": draft["status"]},
+                    occurred_at=datetime.now(UTC),
+                )
+            )
+            return {**draft, "model": {"name": model.name, "digest": model.digest}}
         except ModelAssistanceError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
 
@@ -445,7 +487,8 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             **policy_payload(context.database.deal_rule_policy(deal_id)),
             **rule_catalog(deal.reporting_currency),
             "can_edit": can_edit,
-            "can_suggest": can_edit and context.model_assistance is not None,
+            "can_suggest": can_edit
+            and (context.local_models is not None or context.model_assistance is not None),
         }
 
     @app.post("/pilot/deals/{deal_id}/rules/suggest")
@@ -461,6 +504,8 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
                 status_code=409, detail="The rules were updated. Reload before requesting a draft."
             )
         try:
+            if context.local_models is not None:
+                return draft_explicit_rule(payload.instruction, payload, deal.reporting_currency)
             return suggest_rule_change(available_model(), payload, deal.reporting_currency)
         except ModelAssistanceError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
