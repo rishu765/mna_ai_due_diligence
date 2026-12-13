@@ -199,10 +199,10 @@ def test_picker_checks_build_memory_and_persists_per_user(
     runtime = TestRuntime()
     database = tmp_path / "models.sqlite3"
     settings = LocalModels(runtime, database, qualified)
-    assert settings.resolve("first", probe=True)[1]["selected"] == "local:a"
+    assert settings.resolve("first")[1]["selected"] == "local:a"
     settings.save("first", ModelPreference(mode="manual", name="local:b"))
     restarted = LocalModels(runtime, database, qualified)
-    assert restarted.resolve("first", probe=True)[1]["selected"] == "local:b"
+    assert restarted.resolve("first")[1]["selected"] == "local:b"
     assert restarted.resolve("second")[1]["selected"] == "local:a"
     runtime.tags["local:b"] = "c" * 64
     assert restarted.resolve("first")[0] is None

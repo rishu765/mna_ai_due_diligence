@@ -134,6 +134,8 @@ def test_local_picker_answer_and_rules_keep_their_review_boundaries(
 
     class FakeOllama(Ollama):
         online = True
+        answer_calls = 0
+        time_out = False
 
         def installed(self) -> dict[str, str]:
             if not self.online:
@@ -145,11 +147,12 @@ def test_local_picker_answer_and_rules_keep_their_review_boundaries(
         ) -> dict[str, object]:
             assert path == "/api/chat"
             assert body is not None
-            content = (
-                '{"source":"A1"}'
-                if body["keep_alive"] == 0
-                else '{"status":"answered","selections":["S1.1"]}'
-            )
+            self.answer_calls += 1
+            assert timeout == 240
+            assert body["keep_alive"] == "5m"
+            if self.time_out:
+                raise TimeoutError("cold runtime exceeded the answer deadline")
+            content = '{"status":"answered","selections":["S1.1"]}'
             return {"done_reason": "stop", "message": {"content": content}}
 
     adapter = FakeOllama("http://127.0.0.1:11434")
@@ -189,6 +192,10 @@ def test_local_picker_answer_and_rules_keep_their_review_boundaries(
         },
     )
     assert manual.json()["local"]["selected"] == "local:test"
+    auto = client.put(f"{path}/assistance", headers=headers, json={"mode": "auto"})
+    assert auto.json()["local"]["mode"] == "auto"
+    assert auto.json()["local"]["selected"] == "local:test"
+    assert adapter.answer_calls == 0
     run = client.post(
         f"{path}/runs",
         headers=headers,
@@ -201,6 +208,7 @@ def test_local_picker_answer_and_rules_keep_their_review_boundaries(
     endpoint = f"{path}/runs/{run['run_id']}/questions/0/answer"
     answer = client.post(endpoint, headers=headers)
     assert answer.status_code == 200, answer.text
+    assert adapter.answer_calls == 1
     assert answer.json()["model"] == {"name": "local:test", "digest": digest}
     assert answer.json()["points"][0]["text"] == answer.json()["points"][0]["citations"][0]["quote"]
     assert database.list_audit_events("deal-a")[-1].action == "question_answer.drafted"
@@ -219,6 +227,13 @@ def test_local_picker_answer_and_rules_keep_their_review_boundaries(
     assert draft.status_code == 200, draft.text
     assert draft.json()["operation"] == "update"
     assert database.deal_rule_policy("deal-a").version == current["version"]
+    adapter.time_out = True
+    timed_out = client.post(endpoint, headers=headers)
+    assert timed_out.status_code == 502
+    assert "finish in four minutes" in timed_out.json()["detail"]
+    adapter.time_out = False
+    assert client.post(endpoint, headers=headers).status_code == 200
+    assert adapter.answer_calls == 3
     adapter.online = False
     assert client.post(endpoint, headers=headers).status_code == 503
     assert client.get(f"{path}/runs/{run['run_id']}", headers=headers).status_code == 200

@@ -275,5 +275,7 @@ def suggest_rule_change(
 def _generate(model: StructuredModel, request: StructuredModelRequest) -> object:
     try:
         return model.generate(request)
+    except ModelAssistanceError:
+        raise
     except Exception as error:
         raise ModelAssistanceError("The model is temporarily unable to produce a draft.") from error

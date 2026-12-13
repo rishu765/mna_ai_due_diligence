@@ -426,7 +426,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             context.local_models.save(authenticated.user_id, preference)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        model, settings = context.local_models.resolve(authenticated.user_id, probe=True)
+        model, settings = context.local_models.resolve(authenticated.user_id)
         return {"configured": model is not None, "local": settings}
 
     @app.post("/pilot/deals/{deal_id}/runs/{run_id}/questions/{question_index}/answer")
@@ -448,7 +448,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             names = {item.document_id: item.filename for item in state.get("documents", ())}
             if context.local_models is None:
                 return draft_question_answer(available_model(), questions[question_index], names)
-            model, settings = context.local_models.resolve(authenticated.user_id, probe=True)
+            model, settings = context.local_models.resolve(authenticated.user_id)
             if model is None:
                 raise HTTPException(status_code=503, detail=settings["reason"])
             draft = draft_question_answer(

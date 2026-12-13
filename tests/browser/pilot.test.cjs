@@ -68,6 +68,15 @@ test("refresh and browser history preserve navigation until sign-out", { timeout
   await nav(page, "overview").and(page.locator(".is-active")).waitFor();
   await page.goBack();
   await heading(page, "Your workspaces").waitFor();
+  await page.getByLabel("Search workspaces").fill("no-workspace-matches-this");
+  await page.getByText("No workspaces match these filters.", { exact: true }).waitFor();
+  assert.equal(await page.locator("[data-deal-id]:visible").count(), 0);
+  await page.getByLabel("Search workspaces").clear();
+  await page.getByLabel("Analysis status").selectOption("draft");
+  assert.ok(await page.locator("[data-deal-id]:visible").count() > 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goForward();
   await nav(page, "overview").and(page.locator(".is-active")).waitFor();
   await page.goForward();

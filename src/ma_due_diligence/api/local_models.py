@@ -11,15 +11,14 @@ import sys
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Lock
-from time import monotonic
 from typing import Annotated, Literal, cast
+from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .model_assistance import StructuredModelRequest
+from .model_assistance import ModelAssistanceError, StructuredModelRequest
 
 
 class _LocalOnly(HTTPRedirectHandler):
@@ -81,22 +80,32 @@ class OllamaModel:
     def generate(self, request: StructuredModelRequest) -> object:
         if self.client.installed().get(self.name) != self.digest:
             raise ValueError("The installed model build changed.")
-        response = self.client.request(
-            "/api/chat",
-            {
-                "model": self.name,
-                "stream": False,
-                "think": False,
-                "format": request.output_schema,
-                "keep_alive": "2m",
-                "options": {"temperature": 0, "seed": 42, "num_ctx": 4096, "num_predict": 240},
-                "messages": [
-                    {"role": "system", "content": request.instructions},
-                    {"role": "user", "content": json.dumps(request.context, ensure_ascii=False)},
-                ],
-            },
-            timeout=120,
-        )
+        try:
+            response = self.client.request(
+                "/api/chat",
+                {
+                    "model": self.name,
+                    "stream": False,
+                    "think": False,
+                    "format": request.output_schema,
+                    "keep_alive": "5m",
+                    "options": {"temperature": 0, "seed": 42, "num_ctx": 4096, "num_predict": 240},
+                    "messages": [
+                        {"role": "system", "content": request.instructions},
+                        {
+                            "role": "user",
+                            "content": json.dumps(request.context, ensure_ascii=False),
+                        },
+                    ],
+                },
+                timeout=240,
+            )
+        except (TimeoutError, URLError) as error:
+            if isinstance(error, TimeoutError) or isinstance(error.reason, TimeoutError):
+                raise ModelAssistanceError(
+                    "The local model did not finish in four minutes. You can try the draft again."
+                ) from error
+            raise
         if response.get("done_reason") != "stop":
             raise ValueError("Local model did not complete the draft.")
         message = cast(dict[str, str], response["message"])
@@ -165,8 +174,6 @@ class LocalModels:
         self, client: Ollama, database: Path, qualified: tuple[QualifiedModel, ...]
     ) -> None:
         self.client, self.database, self.qualified = client, database, qualified
-        self.lock = Lock()
-        self.probes: dict[str, tuple[float, float | None]] = {}
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS local_model_preferences "
@@ -246,46 +253,7 @@ class LocalModels:
             )
         )
 
-    def _probe(self, model: OllamaModel) -> float | None:
-        with self.lock:
-            cached = self.probes.get(model.digest)
-            if cached is not None and monotonic() - cached[0] < 300:
-                return cached[1]
-            started = monotonic()
-            try:
-                result = model.client.request(
-                    "/api/chat",
-                    {
-                        "model": model.name,
-                        "stream": False,
-                        "think": False,
-                        "keep_alive": 0,
-                        "format": {
-                            "type": "object",
-                            "properties": {"source": {"type": "string"}},
-                            "required": ["source"],
-                        },
-                        "options": {"num_ctx": 4096, "num_predict": 32, "temperature": 0},
-                        "messages": [
-                            {
-                                "role": "user",
-                                "content": "A1: Net revenue was 20 USD million. B2: The deal closed in June. Return the net revenue source ID in source.",
-                            }
-                        ],
-                    },
-                    timeout=20,
-                )
-                message = cast(dict[str, str], result["message"])
-                elapsed = round(monotonic() - started, 2)
-                seconds = elapsed if json.loads(message["content"]) == {"source": "A1"} else None
-            except (OSError, ValueError, KeyError, TypeError):
-                seconds = None
-            self.probes[model.digest] = (monotonic(), seconds)
-            return seconds
-
-    def resolve(
-        self, user_id: str, *, probe: bool = False
-    ) -> tuple[OllamaModel | None, dict[str, object]]:
+    def resolve(self, user_id: str) -> tuple[OllamaModel | None, dict[str, object]]:
         preference = self.preference(user_id)
         snapshot: dict[str, object] = {
             "mode": preference.mode,
@@ -310,16 +278,9 @@ class LocalModels:
             if preference.mode == "manual" and row.name != preference.name:
                 continue
             model = OllamaModel(self.client, row.name, row.digest)
-            cached = self.probes.get(row.digest)
-            current = cached if cached and monotonic() - cached[0] < 300 else None
-            seconds = self._probe(model) if probe else current[1] if current else None
-            if (probe or current is not None) and seconds is None:
-                snapshot["reason"] = "The selected build failed the local readiness prompt."
-                continue
             snapshot.update(
                 selected=row.name,
                 digest=row.digest,
-                probe_seconds=seconds,
                 reason=f"{row.qualification}. Exact build matches and available memory fits.",
             )
             return model, snapshot
