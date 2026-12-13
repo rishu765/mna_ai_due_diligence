@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import os
 from contextlib import suppress
 from datetime import UTC, date, datetime
 from pathlib import Path
 from tempfile import gettempdir
 
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
@@ -274,3 +276,57 @@ def test_representative_vdr_produces_complete_transparent_batch_report(tmp_path:
     assert status_counts["stored"] == 0
     assert status_counts["processing"] == 0
     assert status_counts["indexed"] > 0
+
+
+def _contract_pdf(*, scanned: bool, blank_second_page: bool) -> bytes:
+    with pymupdf.open() as source, pymupdf.open() as result:  # type: ignore[no-untyped-call]
+        page = source.new_page(width=720, height=360)
+        page.insert_text(
+            (48, 82),
+            "Section 7. Apex Retail consent is required before a change of control.",
+            fontsize=16,
+        )
+        if scanned:
+            raster = page.get_pixmap(dpi=190, alpha=False)
+            result.new_page(width=720, height=360).insert_image(page.rect, pixmap=raster)
+        else:
+            result.insert_pdf(source)
+        if blank_second_page:
+            result.new_page()
+        return bytes(result.tobytes())
+
+
+@pytest.mark.parametrize("scanned", [False, True])
+def test_northstar_contract_retains_readable_page_and_flags_blank_page(
+    tmp_path: Path, scanned: bool
+) -> None:
+    if scanned:
+        try:
+            pymupdf.get_tessdata()  # type: ignore[no-untyped-call]
+        except RuntimeError as error:
+            if os.environ.get("DEALLENS_REQUIRE_OCR") == "1":
+                pytest.fail(f"Required English OCR runtime is unavailable: {error}")
+            pytest.skip("Optional native OCR runtime is unavailable")
+    database, processor = _services(tmp_path)
+    result = processor.process_upload(
+        deal_id="deal-a",
+        encoded_filename="apex_contract.pdf",
+        content_type="application/pdf",
+        content=_contract_pdf(scanned=scanned, blank_second_page=True),
+        actor_id="user-analyst",
+        batch_id="scan",
+    )
+    assert result.status is StoredDocumentStatus.PARTIAL
+    assert "Page 2" in str(result.metadata["warnings"])
+    chunks = database.list_document_chunks("deal-a", result.document_id)
+    assert any(
+        "Apex Retail consent" in str(chunk["text"]) and chunk["page_numbers"] == [1]
+        for chunk in chunks
+    )
+    assert all(chunk["page_numbers"] == [1] for chunk in chunks)
+    corpus = processor.load_analysis_corpus(deal_id="deal-a", run_id="scan-run")
+    assert corpus.documents[0].parsed.page_count == 2
+    assert any(
+        issue.source_path == "apex_contract.pdf" and "Page 2" in issue.message
+        for issue in corpus.issues
+    )

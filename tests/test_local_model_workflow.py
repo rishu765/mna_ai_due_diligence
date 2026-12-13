@@ -159,6 +159,112 @@ def test_extractive_answer_and_invalid_selection() -> None:
             )
 
 
+@pytest.mark.parametrize(
+    ("question", "excerpts", "expected"),
+    [
+        (
+            "Has Apex Retail given consent to the change of control?",
+            {
+                "master.txt": "Section 7. Apex Retail consent is required before a change of control."
+            },
+            "insufficient",
+        ),
+        (
+            "What does Section 7 say about change of control?",
+            {
+                "master.txt": "Section 7. Apex Retail consent is required before a change of control.",
+                "amendment.txt": "Signed Amendment 1 replaces Section 7. Apex Retail does not require consent for a change of control.",
+            },
+            "review_required",
+        ),
+        (
+            "What was FY2025 reported EBITDA?",
+            {
+                "management.txt": "FY2025 reported EBITDA: USD 14 million.",
+                "board.txt": "FY2025 reported EBITDA: USD 11 million.",
+            },
+            "conflicting",
+        ),
+    ],
+)
+def test_stress_answer_checks_material_evidence_before_using_model_selection(
+    question: str, excerpts: dict[str, str], expected: str
+) -> None:
+    evidence = {
+        f"S{index}": {"filename": filename, "locator": "p.1", "excerpt": excerpt}
+        for index, (filename, excerpt) in enumerate(excerpts.items(), 1)
+    }
+    answer = draft_evidence_selection(
+        FixedAnswer({"status": "answered", "selections": ["S1.1"]}), question, evidence
+    )
+    assert answer["status"] == expected
+    points = answer["points"]
+    assert isinstance(points, list)
+    assert len(points) == (0 if expected == "insufficient" else 2)
+
+
+def test_financial_stress_does_not_confuse_period_basis_or_scale() -> None:
+    excerpts = {
+        "S1": {
+            "filename": "reported.txt",
+            "locator": "1",
+            "excerpt": "FY2025 reported EBITDA: USD 14 million.",
+        },
+        "S2": {
+            "filename": "forecast.txt",
+            "locator": "1",
+            "excerpt": "FY2025 forecast EBITDA: USD 17 million.",
+        },
+        "S3": {
+            "filename": "prior.txt",
+            "locator": "1",
+            "excerpt": "FY2024 reported EBITDA: USD 11 million.",
+        },
+        "S4": {
+            "filename": "equivalent.txt",
+            "locator": "1",
+            "excerpt": "FY2025 reported EBITDA: USD 14,000 thousand.",
+        },
+    }
+    answer = draft_evidence_selection(
+        FixedAnswer({"status": "answered", "selections": ["S1.1"]}),
+        "What was FY2025 reported EBITDA?",
+        excerpts,
+    )
+    assert answer["status"] == "answered"
+
+
+def test_draft_consent_letter_does_not_verify_execution() -> None:
+    result = draft_evidence_selection(
+        FixedAnswer({"status": "answered", "selections": ["S1.1"]}),
+        "Has Apex Retail given consent?",
+        {
+            "S1": {
+                "filename": "draft_consent.txt",
+                "locator": "1",
+                "excerpt": "Apex Retail hereby consents.",
+            }
+        },
+    )
+    assert result["status"] == "insufficient"
+
+
+def test_actual_consent_answer_admits_direct_evidence() -> None:
+    result = draft_evidence_selection(
+        FixedAnswer({"status": "answered", "selections": ["S2.1"]}),
+        "Has Apex Retail given consent?",
+        {
+            "S1": {"filename": "clause.txt", "locator": "7", "excerpt": "Consent is required."},
+            "S2": {
+                "filename": "letter.txt",
+                "locator": "1",
+                "excerpt": "Apex Retail hereby consents to the change of control.",
+            },
+        },
+    )
+    assert result["status"] == "answered"
+
+
 class TestRuntime(Ollama):
     __test__ = False
 

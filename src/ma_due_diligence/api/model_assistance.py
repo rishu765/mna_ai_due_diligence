@@ -19,6 +19,12 @@ from pydantic import (
 from ma_due_diligence.specialists.models import QuestionEvidence
 from ma_due_diligence.workflow_final.models import citation_from_evidence
 
+from .answer_evidence import (
+    amendment_pair,
+    asks_for_consent_event,
+    financial_conflict,
+    supports_consent_event,
+)
 from .pilot_rules import DealRuleFields, DealRulePolicyRequest, DealRuleRequest, rule_catalog
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -111,7 +117,15 @@ def draft_question_answer(
     if not sources:
         return {"status": "insufficient", "points": []}
     if extractive:
-        return draft_evidence_selection(model, evidence.response.query, sources)
+        return draft_evidence_selection(
+            model,
+            evidence.response.query,
+            sources,
+            document_ids={
+                f"S{index}": match.document_id
+                for index, match in enumerate(evidence.response.results, start=1)
+            },
+        )
     output = _generate(
         model,
         StructuredModelRequest(
@@ -160,7 +174,11 @@ class _EvidenceSelection(_StrictModel):
 
 
 def draft_evidence_selection(
-    model: StructuredModel, question: str, sources: dict[str, dict[str, str]]
+    model: StructuredModel,
+    question: str,
+    sources: dict[str, dict[str, str]],
+    *,
+    document_ids: dict[str, str] | None = None,
 ) -> dict[str, object]:
     """The model selects evidence IDs. DealLens supplies the verbatim answer text."""
     passages: dict[str, dict[str, str]] = {}
@@ -186,8 +204,50 @@ def draft_evidence_selection(
                 "locator": source["locator"],
                 "quote": line,
             }
+    documents = {
+        key: (document_ids or {}).get(value["source_id"], value["filename"])
+        for key, value in passages.items()
+    }
+
+    def result(status: str, ids: tuple[str, ...] = (), *, reason: str = "") -> dict[str, object]:
+        answer: dict[str, object] = {
+            "status": status,
+            "points": [
+                {"text": passages[key]["quote"], "citations": [passages[key]]} for key in ids
+            ],
+        }
+        if reason:
+            answer["reason"] = reason
+            answer["method"] = "evidence_check"
+        return answer
+
+    if asks_for_consent_event(question):
+        passages = {
+            key: value
+            for key, value in passages.items()
+            if supports_consent_event(value["quote"], value["filename"])
+        }
+        if not passages:
+            return result(
+                "insufficient",
+                reason="The retrieved passages do not verify whether consent was actually given.",
+            )
     if not passages:
-        return {"status": "insufficient", "points": []}
+        return result("insufficient")
+    amendment = amendment_pair(question, passages, documents)
+    if amendment is not None:
+        return result(
+            "review_required",
+            amendment,
+            reason="A retrieved amendment changes the same section. Verify execution, effective date, and applicability before relying on either version.",
+        )
+    conflict = financial_conflict(question, passages, documents)
+    if conflict is not None:
+        return result(
+            "conflicting",
+            conflict,
+            reason="Comparable retrieved passages give different values. Reconcile the figures before using either one.",
+        )
     output = _generate(
         model,
         StructuredModelRequest(
@@ -204,6 +264,7 @@ def draft_evidence_selection(
             {
                 "question": question,
                 "passages": {key: value["quote"] for key, value in passages.items()},
+                "source_labels": {key: value["filename"] for key, value in passages.items()},
             },
             _EvidenceSelection.model_json_schema(),
         ),
@@ -217,14 +278,11 @@ def draft_evidence_selection(
             return {"status": draft.status, "points": []}
         if not ids or any(key not in passages for key in ids):
             raise ValueError("Evidence ID is unavailable.")
-        if draft.status == "conflicting" and len({passages[key]["source_id"] for key in ids}) < 2:
+        if draft.status == "conflicting" and len({documents[key] for key in ids}) < 2:
             raise ValueError("Conflict requires two source passages.")
     except (ValidationError, ValueError) as error:
         raise ModelAssistanceError("The model returned an invalid evidence selection.") from error
-    return {
-        "status": draft.status,
-        "points": [{"text": passages[key]["quote"], "citations": [passages[key]]} for key in ids],
-    }
+    return result(draft.status, ids)
 
 
 def suggest_rule_change(

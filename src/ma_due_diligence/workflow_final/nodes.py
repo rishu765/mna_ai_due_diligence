@@ -20,7 +20,7 @@ from ma_due_diligence.retrieval.service import HybridDiligenceRetriever
 from ma_due_diligence.specialists.models import DiligenceQuestion, QuestionEvidence
 from ma_due_diligence.specialists.plans import PLANS_BY_WORKSTREAM
 from ma_due_diligence.vdr.ingestion import manifest_from_json
-from ma_due_diligence.vdr.models import IngestionRequest
+from ma_due_diligence.vdr.models import IngestionIssueCode, IngestionRequest
 from ma_due_diligence.workflow_final.financial import run_uploaded_financial_diligence
 from ma_due_diligence.workflow_final.models import (
     DiligenceWorkflowResult,
@@ -516,10 +516,22 @@ class WorkflowNodes:
                 attempt,
             )
         if request.manifest_path is None:
+            incomplete = tuple(
+                f"Document coverage: {issue.source_path}. {issue.message}"
+                for issue in state["corpus"].issues
+                if issue.code
+                in {
+                    IngestionIssueCode.PARSE_FAILED,
+                    IngestionIssueCode.PARTIAL_PARSE,
+                    IngestionIssueCode.EMPTY_DOCUMENT,
+                    IngestionIssueCode.UNSUPPORTED_FORMAT,
+                }
+            )
             report = replace(
                 report,
                 limitations=(
                     "Analysis uses the uploaded data room and may be incomplete.",
+                    *dict.fromkeys(incomplete),
                     "Financial metrics without complete, comparable uploaded schedules remain unknown.",
                     *report.limitations[1:],
                 ),

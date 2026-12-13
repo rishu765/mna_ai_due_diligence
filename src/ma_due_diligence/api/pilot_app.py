@@ -571,6 +571,11 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
                 names,
                 extractive=True,
             )
+            attribution = (
+                {}
+                if draft.get("method") == "evidence_check"
+                else {"model": model.name, "digest": model.digest}
+            )
             context.database.append_audit_event(
                 PilotAuditEvent(
                     event_id=f"audit-{uuid4().hex}",
@@ -579,11 +584,15 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
                     action="question_answer.drafted",
                     object_type="question",
                     object_id=f"{run_id}:{question_index}",
-                    detail={"model": model.name, "digest": model.digest, "status": draft["status"]},
+                    detail={
+                        **attribution,
+                        "status": draft["status"],
+                        "method": str(draft.get("method", "model_selection")),
+                    },
                     occurred_at=datetime.now(UTC),
                 )
             )
-            return {**draft, "model": {"name": model.name, "digest": model.digest}}
+            return {**draft, "model": attribution} if attribution else draft
         except ModelAssistanceError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
 
