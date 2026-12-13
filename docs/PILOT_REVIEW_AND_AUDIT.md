@@ -107,3 +107,18 @@ Automated tests cover database migration, ordered deal-scoped retrieval, duplica
 database-level update/delete prevention, complete-finding enforcement, partial-submission rejection,
 reviewer authorization, report release, information-request blocking, and all persisted event types.
 The complete V1 test and 14-scenario evaluation suites remain regression gates.
+
+## Disposition of blocking information
+
+Each blocking or urgent information request is listed separately in the review queue. Approving
+its related finding or resolving a source conflict leaves the information item pending. Requesting
+evidence puts the run on hold and blocks report access and exports. Add newly supplied documents
+to the data room and run analysis again.
+
+The pilot reviewer can explicitly accept a release exception, entering a rationale and taking
+ownership of follow-up. The information remains unverified. The report limitations and immutable
+review history identify the exception, and the PDF cover flags release with exceptions. Establish
+the partner's exception authority and escalation policy before enabling confidential-data use.
+
+Earlier completed runs that omitted a required disposition cannot be re-exported through the
+updated app. Rerun and review them to release a replacement report.

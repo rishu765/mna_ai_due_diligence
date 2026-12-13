@@ -6,6 +6,7 @@ from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 import pymupdf
 from fastapi.testclient import TestClient
@@ -123,6 +124,20 @@ def _setup(
 
 def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def _information_decisions(
+    run: dict[str, Any], *, action: str = "accept_information_exception"
+) -> list[dict[str, str]]:
+    return [
+        {
+            "subject_type": "missing_information",
+            "subject_id": item["item_id"],
+            "action": action,
+            "rationale": "Verified the gap and accepted follow-up ownership for this synthetic test.",
+        }
+        for item in run["review_information_items"]
+    ]
 
 
 def test_local_picker_answer_and_rules_keep_their_review_boundaries(
@@ -433,7 +448,10 @@ def test_deal_rules_are_versioned_isolated_and_applied_to_findings(tmp_path: Pat
     reviewed = client.post(
         f"{prior_run}/review",
         headers=headers,
-        json={"rationale": "Completed review.", "decisions": decisions},
+        json={
+            "rationale": "Completed review.",
+            "decisions": decisions + _information_decisions(run),
+        },
     )
     assert reviewed.status_code == 200, reviewed.text
 
@@ -662,7 +680,8 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
                         "rationale": "Verified the test source.",
                     }
                     for item in run["findings"]
-                ],
+                ]
+                + _information_decisions(run),
             },
         )
         assert reviewed.status_code == 200, reviewed.text
@@ -798,7 +817,7 @@ def test_latest_run_is_rehydrated_after_application_restart(
 
 
 def test_reviewer_can_run_review_and_retrieve_report_through_pilot_api(tmp_path: Path) -> None:
-    client, token, _ = _setup(tmp_path, DealRole.REVIEWER)
+    client, token, database = _setup(tmp_path, DealRole.REVIEWER)
     headers = _headers(token)
 
     assert client.get("/pilot/deals/deal-a/runs/latest", headers=headers).status_code == 204
@@ -846,8 +865,20 @@ def test_reviewer_can_run_review_and_retrieve_report_through_pilot_api(tmp_path:
                     "preferred_source_id": conflict["observation_fact_ids"][0],
                 }
             )
+    review_path = f"/pilot/deals/deal-a/runs/{paused['run_id']}/review"
+    assert any(
+        "change-of-control consent" in item["title"] for item in paused["review_information_items"]
+    )
+    incomplete = client.post(
+        review_path,
+        headers=headers,
+        json={"rationale": "Findings and conflicts only.", "decisions": decisions},
+    )
+    assert incomplete.status_code == 400
+    assert "blocking information" in incomplete.json()["detail"]
+    decisions.extend(_information_decisions(paused))
     reviewed = client.post(
-        f"/pilot/deals/deal-a/runs/{paused['run_id']}/review",
+        review_path,
         headers=headers,
         json={"rationale": "Completed material review.", "decisions": decisions},
     )
@@ -867,6 +898,7 @@ def test_reviewer_can_run_review_and_retrieve_report_through_pilot_api(tmp_path:
         "assigned",
         "approved",
         "conflict_resolved",
+        "information_exception_accepted",
     }
     decided_finding_ids = {
         item["subject_id"]
@@ -881,6 +913,16 @@ def test_reviewer_can_run_review_and_retrieve_report_through_pilot_api(tmp_path:
     )
     assert report.status_code == 200
     assert report.json()["report"]["target_name"] == "SecureTech"
+    assert any("remains unverified" in line for line in report.json()["report"]["limitations"])
+
+    record = database.get_run("deal-a", paused["run_id"])
+    assert record is not None
+    # Model the checkpoint getting ahead of the durable record after an interrupted write.
+    database.save_run(replace(record, state={**record.state, "report_available": False}))
+    path = f"/pilot/deals/deal-a/runs/{paused['run_id']}"
+    assert client.get(path, headers=headers).json()["report_available"] is False
+    for suffix in ("/report", "/exports/report.pdf", "/exports/workbook.xlsx"):
+        assert client.get(f"{path}{suffix}", headers=headers).status_code == 409
 
 
 def test_review_rejects_partial_finding_disposition_without_history(tmp_path: Path) -> None:
@@ -952,7 +994,10 @@ def test_edit_reject_severity_and_information_request_events_are_retained(
     reviewed = client.post(
         f"/pilot/deals/deal-a/runs/{paused['run_id']}/review",
         headers=headers,
-        json={"rationale": "Completed independent dispositions.", "decisions": decisions},
+        json={
+            "rationale": "Completed independent dispositions.",
+            "decisions": decisions + _information_decisions(paused, action="request_more_evidence"),
+        },
     )
 
     assert reviewed.status_code == 200
@@ -1057,7 +1102,7 @@ def test_controlled_ai_draft_requires_explicit_human_use_and_retains_provenance(
         headers=headers,
         json={
             "rationale": "Completed human review after inspecting the optional draft.",
-            "decisions": decisions,
+            "decisions": decisions + _information_decisions(paused),
         },
     )
 
@@ -1116,7 +1161,10 @@ def test_ai_draft_from_another_finding_cannot_be_attached(tmp_path: Path) -> Non
     response = client.post(
         f"/pilot/deals/deal-a/runs/{paused['run_id']}/review",
         headers=headers,
-        json={"rationale": "Attempted mismatched draft use.", "decisions": decisions},
+        json={
+            "rationale": "Attempted mismatched draft use.",
+            "decisions": decisions + _information_decisions(paused),
+        },
     )
 
     assert response.status_code == 400
@@ -1152,7 +1200,10 @@ def test_released_report_and_workbook_exports_match_application_state(tmp_path: 
     reviewed = client.post(
         f"/pilot/deals/deal-a/runs/{paused['run_id']}/review",
         headers=headers,
-        json={"rationale": "Completed export release review.", "decisions": decisions},
+        json={
+            "rationale": "Completed export release review.",
+            "decisions": decisions + _information_decisions(paused),
+        },
     ).json()
     report_payload = client.get(
         f"/pilot/deals/deal-a/runs/{paused['run_id']}/report",
@@ -1222,7 +1273,7 @@ def test_released_report_and_workbook_exports_match_application_state(tmp_path: 
     assert summary["Normalized NWC"] == float(reviewed["financial"]["normalized_nwc"])
     limitations = [row[1].value for row in workbook["Limitations"].iter_rows(min_row=2)]
     assert limitations == report_payload["limitations"]
-    assert workbook["Review History"].max_row == 2 + (2 * len(decisions))
+    assert workbook["Review History"].max_row == 2 + (2 * reviewed["review_action_count"])
     audit = database.list_audit_events("deal-a")
     assert [event.action for event in audit[-2:]] == ["report_exported", "workbook_exported"]
     assert audit[-1].detail["sha256"] == workbook_response.headers["x-export-sha256"]

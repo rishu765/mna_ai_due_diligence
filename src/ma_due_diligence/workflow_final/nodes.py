@@ -436,6 +436,7 @@ class WorkflowNodes:
                 state.get("conflicts", ()),
                 submission,
                 state["request"].run_id,
+                missing_item_ids=state["review_request"].missing_item_ids,
             )
         except (KeyError, TypeError, ValueError) as error:
             return self._fail(state, FailureCode.INVALID_INPUT, "human_review", str(error), started)
@@ -445,7 +446,23 @@ class WorkflowNodes:
             investigation=replace(state["specialist_result"].investigation, conflicts=conflicts),
         )
         status = WorkflowStatus.WAITING_FOR_INFORMATION if waiting else WorkflowStatus.RESUMING
+        warnings = state.get("warnings", ())
+        exceptions = {
+            action.subject_id
+            for action in actions
+            if action.action is ReviewActionType.ACCEPT_INFORMATION_EXCEPTION
+        }
+        if exceptions:
+            warnings = (
+                *warnings,
+                *(
+                    f"Reviewer accepted a release exception; still unverified: {item.requested_item}."
+                    for item in coordinator.missing_information
+                    if item.missing_item_id in exceptions
+                ),
+            )
         return self._update(
+            warnings=warnings,
             specialist_result=coordinator,
             conflicts=conflicts,
             review_submission=submission,

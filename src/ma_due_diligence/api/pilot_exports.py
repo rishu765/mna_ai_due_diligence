@@ -278,7 +278,12 @@ class _PdfWriter:
         self.paragraph(f"As-of date: {deal.as_of_date.isoformat()}")
         self.paragraph(f"Run ID: {report.run_id}")
         self.paragraph(f"Generated: {report.generated_at.isoformat()}")
-        self.paragraph("Status: FINAL - HUMAN REVIEW COMPLETED")
+        if any(
+            event.event_type.value == "information_exception_accepted" for event in review_events
+        ):
+            self.paragraph("Status: FINAL WITH REVIEWER-ACCEPTED INFORMATION EXCEPTIONS")
+        else:
+            self.paragraph("Status: FINAL - HUMAN REVIEW COMPLETED")
         self.y += 16
         self.paragraph(
             f"Control totals: {len(findings)} final findings; "

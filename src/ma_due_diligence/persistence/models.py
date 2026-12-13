@@ -71,6 +71,7 @@ class PilotReviewEventType(StrEnum):
     SEVERITY_CHANGED = "severity_changed"
     INFORMATION_REQUESTED = "information_requested"
     CONFLICT_RESOLVED = "conflict_resolved"
+    INFORMATION_EXCEPTION_ACCEPTED = "information_exception_accepted"
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,8 +216,8 @@ class PilotReviewEvent:
             "rationale",
         ):
             object.__setattr__(self, name, _required(getattr(self, name), name))
-        if self.subject_type not in {"run", "finding", "conflict"}:
-            raise ValueError("review event subject_type must be run, finding, or conflict")
+        if self.subject_type not in {"run", "finding", "conflict", "missing_information"}:
+            raise ValueError("review event subject_type is unsupported")
         _aware(self.occurred_at, "occurred_at")
 
 

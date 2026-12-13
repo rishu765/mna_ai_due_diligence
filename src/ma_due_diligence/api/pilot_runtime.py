@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from fastapi import FastAPI
 
 from ma_due_diligence.persistence import (
@@ -33,10 +35,15 @@ class PilotApplicationRuntime:
             data_directory or Path(os.environ.get("MADD_PILOT_DATA_DIR", "pilot-data"))
         ).resolve()
         self.data_directory.mkdir(parents=True, exist_ok=True)
-        self.database = PilotDatabase(self.data_directory / "pilot.sqlite3")
+        document_key = document_key_from_environment("MADD_DOCUMENT_KEY")
+        content_key = HKDF(
+            algorithm=hashes.SHA256(), length=32, salt=None, info=b"deallens:sqlite:content:v1"
+        ).derive(document_key)
+        self.database = PilotDatabase(
+            self.data_directory / "pilot.sqlite3", content_key=content_key
+        )
         self.database.initialize()
         self.auth = PilotAuthService(self.database)
-        document_key = document_key_from_environment("MADD_DOCUMENT_KEY")
         self.document_store = EncryptedLocalDocumentStore(
             self.data_directory / "documents",
             document_key,

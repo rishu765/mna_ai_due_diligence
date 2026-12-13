@@ -10,6 +10,7 @@ from ma_due_diligence.domain import (
     DealImpactArea,
     DiligenceWorkstream,
     HumanReviewAction,
+    ReviewActionType,
     Severity,
     SupportStatus,
 )
@@ -59,6 +60,16 @@ class DiligenceReportGenerator:
             if item.priority in {PriorityBand.IMMEDIATE, PriorityBand.HIGH}
         )[:8]
         sections = self._sections(findings, coordinator, reviews)
+        missing_items = {
+            item.missing_item_id: item.requested_item for item in coordinator.missing_information
+        }
+        release_exceptions = tuple(
+            f"Release exception: {missing_items[action.subject_id]} remains unverified. "
+            f"Follow-up owner: {action.reviewer}. Rationale: {action.rationale}"
+            for action in reviews
+            if action.action is ReviewActionType.ACCEPT_INFORMATION_EXCEPTION
+            and action.subject_id in missing_items
+        )
         summary = FinancialReportSummary(
             financial.ebitda_bridge.reported_ebitda.value,
             financial.ebitda_bridge.total_adjustment,
@@ -83,6 +94,7 @@ class DiligenceReportGenerator:
                 "Contract observations are issue spotting and are not legal advice.",
                 "No external market research, tax diligence, cyber diligence, or forensic accounting was performed.",
                 "Unresolved source conflicts and missing information remain subject to analyst review.",
+                *release_exceptions,
             ),
             tuple(item.action_id for item in reviews),
         )

@@ -137,7 +137,10 @@ def test_encrypted_checkpoint_serializer_rejects_wrong_key() -> None:
         EncryptedCheckpointSerializer(bytes(reversed(range(32)))).loads_typed(encoded)
 
 
-def test_database_persists_deal_document_run_artifact_and_audit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("migrate", [False, True])
+def test_database_persists_deal_document_run_artifact_and_audit(
+    tmp_path: Path, migrate: bool
+) -> None:
     database_path = tmp_path / "pilot.sqlite3"
     database = PilotDatabase(database_path)
     database.initialize()
@@ -197,15 +200,59 @@ def test_database_persists_deal_document_run_artifact_and_audit(tmp_path: Path) 
         occurred_at=deal.created_at,
     )
     database.append_audit_event(audit)
+    review = PilotReviewEvent(
+        event_id="review-1",
+        deal_id=deal.deal_id,
+        run_id=run.run_id,
+        subject_type="finding",
+        subject_id=artifact.artifact_id,
+        event_type=PilotReviewEventType.APPROVED,
+        actor_id="reviewer-1",
+        actor_display_name="Reviewer",
+        rationale="Protected Northstar reviewer rationale",
+        occurred_at=deal.created_at,
+    )
+    database.append_review_events((review,))
 
-    reopened = PilotDatabase(database_path)
+    database.update_document_processing(
+        document,
+        replace(audit, event_id="event-processed"),
+        ({"chunk_index": 0, "text": "Northstar protected extracted evidence"},),
+    )
+    key = bytes(range(32)) if migrate else None
+    if migrate:
+        assert b"Northstar protected extracted evidence" in database_path.read_bytes()
+    reopened = PilotDatabase(database_path, content_key=key)
+    reopened.initialize()
     assert reopened.schema_version() == 5
     assert reopened.get_deal(deal.deal_id) == deal
     assert reopened.get_document(deal.deal_id, document.document_id) == document
     assert reopened.get_run(deal.deal_id, run.run_id) == run
     assert reopened.get_latest_run(deal.deal_id) == run
     assert reopened.list_artifacts(deal.deal_id, run.run_id) == (artifact,)
-    assert reopened.list_audit_events(deal.deal_id) == (audit,)
+    assert reopened.list_review_events(deal.deal_id, run.run_id) == (review,)
+    assert reopened.list_audit_events(deal.deal_id) == (
+        audit,
+        replace(audit, event_id="event-processed"),
+    )
+    assert reopened.list_document_chunks(deal.deal_id, document.document_id) == (
+        {"chunk_index": 0, "text": "Northstar protected extracted evidence"},
+    )
+    if migrate:
+        reopened.initialize()
+        database_bytes = database_path.read_bytes()
+        for marker in (
+            b"Northstar protected extracted evidence",
+            b"FY25 accounts.pdf",
+            b"Revenue sources disagree",
+            b"Protected Northstar reviewer rationale",
+        ):
+            assert marker not in database_bytes
+        with pytest.raises(ValueError, match="requires its configured key"):
+            PilotDatabase(database_path).initialize()
+        with pytest.raises(ValueError, match="failed authentication"):
+            PilotDatabase(database_path, content_key=bytes(32)).initialize()
+
     assert reopened.list_documents_by_checksum(deal.deal_id, blob.plaintext_sha256) == (document,)
 
 

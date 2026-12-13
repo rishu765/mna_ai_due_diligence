@@ -119,3 +119,20 @@ foreign keys, cross-deal query isolation, durable deals/documents/runs/artifacts
 updates, atomic document registration, and compensating blob cleanup.
 The suite also executes a real LangGraph pause, closes the application runtime, reopens the encrypted
 checkpoint database, restores the review state, resumes it, and validates the completed report.
+
+## Protecting derived deal content
+
+The pilot runtime derives a separate AES-256-GCM key for SQLite content from the existing
+document key. This protects extracted chunks, uploaded filenames and processing details,
+run summaries, stored artifacts, deal notes, and review and audit content. Identifiers and
+other operational metadata are still visible in the database. Provision filesystem or volume
+encryption and restricted operator access for the entire data directory.
+
+Take and verify an encrypted pre-upgrade backup before deploying this version. On first startup,
+the application migrates existing rows in a transaction, then compacts SQLite and truncates its
+WAL. Keep only one application instance attached during upgrade. Preserve the original document
+and checkpoint keys with separate custody. Restore the pre-upgrade backup into a separate volume
+if rolling back to an app version that predates this migration.
+
+Treat pre-upgrade snapshots, filesystem replicas, and exported reports under the applicable
+deal retention policy. The migration does not delete copies outside the active SQLite database.

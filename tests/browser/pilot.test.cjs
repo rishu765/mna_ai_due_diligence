@@ -145,7 +145,7 @@ test("a reviewer can preview and publish deal-specific rule versions", { timeout
   assert.equal(await page.getByLabel("Rule status").inputValue(), "false");
 });
 
-test("uploaded evidence feeds analysis and three decisions release the report", { timeout: 60_000 }, async (t) => {
+test("uploaded evidence feeds analysis and explicit information exceptions release the report", { timeout: 60_000 }, async (t) => {
   const page = await openNewDeal(t);
   let preference = { mode: "auto", name: "" };
   await page.route("**/assistance", (route) => {
@@ -216,19 +216,25 @@ test("uploaded evidence feeds analysis and three decisions release the report", 
   await citedConsent.first().locator("summary").click();
   await citedConsent.first().getByText(/Spruce Shops consent is required/).waitFor();
   await nav(page, "review").click();
-  await heading(page, "Three review decisions").waitFor();
+  await heading(page, "Pending review decisions").waitFor();
   await nav(page, "report").click();
   await heading(page, "Report is not available").waitFor();
   await button(page, "Open review queue").click();
 
   const groups = page.locator("#grouped-review-form [data-review-group]");
-  await heading(page, "Three review decisions").waitFor();
+  await heading(page, "Pending review decisions").waitFor();
   assert.equal(await groups.count(), 3);
   for (const group of await groups.all()) {
     await group.getByLabel("Decision").selectOption("approve_finding");
     await group.getByLabel("Reason").fill("Reviewed the synthetic evidence.");
   }
-  await button(page, "Record the three decisions").click();
+  const information = page.locator("[data-information-id]");
+  assert.ok(await information.count() > 0);
+  for (const item of await information.all()) {
+    await item.getByLabel("Disposition").selectOption("accept_information_exception");
+    await item.getByLabel("Reason").fill("Synthetic exercise. The reviewer owns the follow-up.");
+  }
+  await button(page, "Record pending decisions").click();
   const summary = page.locator(".report-section").filter({ has: heading(page, "Financial summary") });
   await summary.getByText("$7.5m", { exact: true }).waitFor();
   for (const [label, extension] of [

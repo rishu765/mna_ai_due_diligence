@@ -11,6 +11,7 @@ from ma_due_diligence.domain import (
     FindingStatus,
     HumanReviewAction,
     MaterialityAssessment,
+    MissingInformationStatus,
     Priority,
     QualitativeMateriality,
     ReviewActionType,
@@ -55,6 +56,8 @@ def build_review_request(
             conflict_ids.append(conflict.conflict_id)
             reasons.append(f"Unresolved source conflict: {conflict.topic}.")
     for missing in coordinator.missing_information:
+        if missing.status in {MissingInformationStatus.RECEIVED, MissingInformationStatus.WAIVED}:
+            continue
         if missing.blocking or missing.importance is Priority.URGENT:
             missing_ids.append(missing.missing_item_id)
             reasons.append(f"Critical information is missing: {missing.requested_item}.")
@@ -74,6 +77,8 @@ def apply_review(
     conflicts: tuple[FactConflict, ...],
     submission: HumanReviewSubmission,
     engagement_id: str,
+    *,
+    missing_item_ids: tuple[str, ...] = (),
 ) -> tuple[
     tuple[AttributedFinding, ...],
     tuple[FactConflict, ...],
@@ -158,6 +163,23 @@ def apply_review(
                 StateField("status", conflict.status.value),
                 StateField("preferred_fact_id", conflict.preferred_fact_id),
             )
+        elif decision.subject_type == "missing_information":
+            if decision.subject_id not in missing_item_ids:
+                raise ValueError("information item is outside the pending review")
+            prior = (StateField("status", "unverified"),)
+            if decision.action is ReviewActionType.REQUEST_MORE_EVIDENCE:
+                waiting_for_information = True
+                resulting = (StateField("status", "requested"),)
+            elif decision.action is ReviewActionType.ACCEPT_INFORMATION_EXCEPTION:
+                resulting = (
+                    StateField("status", "unverified"),
+                    StateField("release_exception", "accepted"),
+                    StateField("follow_up_owner", submission.reviewer),
+                )
+            else:
+                raise ValueError(
+                    "information items require an evidence request or a release exception"
+                )
         else:
             raise ValueError(f"unsupported review subject type: {decision.subject_type}")
         actions.append(

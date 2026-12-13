@@ -75,7 +75,7 @@ from .pilot_rules import (
     rule_catalog,
     rule_results_payload,
 )
-from .pilot_runs import PilotRunService, review_history_payload, run_payload
+from .pilot_runs import PilotRunService, report_is_releasable, review_history_payload, run_payload
 from .pilot_schemas import (
     AssignDealRoleRequest,
     CreatePilotDealRequest,
@@ -916,8 +916,10 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
                 status_code=status.HTTP_404_NOT_FOUND, detail="run not found"
             ) from error
         report = state.get("report")
-        if report is None:
-            raise HTTPException(status_code=409, detail="report is not available")
+        if not report_is_releasable(state):
+            raise HTTPException(
+                status_code=409, detail="report is not available; review all blocking items"
+            )
         policy = state.get("rule_policy")
         return {
             "run_id": run_id,
@@ -940,6 +942,8 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             if deal is None:
                 raise KeyError(f"deal not found: {deal_id}")
             state = runs.state(deal_id=deal_id, run_id=run_id)
+            if not report_is_releasable(state):
+                raise ValueError("report is not available; review all blocking items")
             generated = build_reviewed_report_pdf(
                 deal,
                 state,
@@ -967,6 +971,8 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             if deal is None:
                 raise KeyError(f"deal not found: {deal_id}")
             state = runs.state(deal_id=deal_id, run_id=run_id)
+            if not report_is_releasable(state):
+                raise ValueError("report is not available; review all blocking items")
             generated = build_reviewed_workbook(
                 deal,
                 state,
@@ -1022,8 +1028,8 @@ def _validate_complete_review(
     subjects = [(item.subject_type, item.subject_id) for item in payload.decisions]
     if len(subjects) != len(set(subjects)):
         raise ValueError("each review subject may be decided only once")
-    if any(subject_type not in {"finding", "conflict"} for subject_type, _ in subjects):
-        raise ValueError("review decisions support findings and required conflicts only")
+    if any(kind not in {"finding", "conflict", "missing_information"} for kind, _ in subjects):
+        raise ValueError("invalid review subject type")
     finding_actions = {
         ReviewActionType.APPROVE_FINDING,
         ReviewActionType.REJECT_FINDING,
@@ -1036,6 +1042,13 @@ def _validate_complete_review(
             raise ValueError(f"action {item.action.value} is invalid for a finding")
         if item.subject_type == "conflict" and item.action is not ReviewActionType.RESOLVE_CONFLICT:
             raise ValueError("conflicts may only be resolved")
+        if item.subject_type == "missing_information" and item.action not in {
+            ReviewActionType.REQUEST_MORE_EVIDENCE,
+            ReviewActionType.ACCEPT_INFORMATION_EXCEPTION,
+        }:
+            raise ValueError(
+                "missing information requires an evidence request or a release exception"
+            )
     expected_findings = {item.finding.finding_id for item in coordinator.findings}
     expected_findings.difference_update(state.get("carried_approvals", {}))
     submitted_findings = {
@@ -1057,6 +1070,10 @@ def _validate_complete_review(
         raise ValueError(
             f"every required conflict requires one resolution; missing={missing}, unexpected={unexpected}"
         )
+
+    submitted_information = {key for kind, key in subjects if kind == "missing_information"}
+    if submitted_information != set(request.missing_item_ids):
+        raise ValueError("every blocking information item requires its own disposition")
 
 
 def _runs_or_503(context: PilotApiContext) -> PilotRunService:
