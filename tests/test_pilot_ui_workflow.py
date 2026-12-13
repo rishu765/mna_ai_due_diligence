@@ -931,6 +931,77 @@ def test_reviewer_can_run_review_and_retrieve_report_through_pilot_api(tmp_path:
         assert client.get(f"{path}{suffix}", headers=headers).status_code == 409
 
 
+def test_deal_policy_can_require_evidence_before_release(tmp_path: Path) -> None:
+    client, token, database = _setup(tmp_path, DealRole.REVIEWER)
+    reviewer = _headers(token)
+    admin = _admin_headers(client)
+    deal = "/pilot/deals/deal-a"
+    policy_path = f"{deal}/review-policy"
+    assert client.get(policy_path, headers=reviewer).json() == {
+        "layout": "demo_grouped",
+        "allow_information_exceptions": True,
+    }
+    previous = database.get_deal("deal-a")
+    assert previous is not None
+    database.create_deal(replace(previous, deal_id="elsewhere"))
+    assert client.get("/pilot/deals/elsewhere/review-policy", headers=reviewer).status_code == 404
+
+    run = client.post(f"{deal}/runs", headers=reviewer, json=_DEMO_QUESTIONS).json()
+    strict = {"layout": "individual", "allow_information_exceptions": False}
+    assert client.put(policy_path, headers=reviewer, json=strict).status_code == 403
+    assert client.put(policy_path, headers=admin, json=strict).json() == strict
+    assert client.get(policy_path, headers=reviewer).json() == strict
+    assert database.deal_review_policy("elsewhere").allow_information_exceptions
+
+    path = f"{deal}/runs/{run['run_id']}"
+    decisions = [
+        {
+            "subject_type": "finding",
+            "subject_id": item["finding_id"],
+            "action": "approve_finding",
+            "rationale": "Reviewed the supporting sources.",
+        }
+        for item in run["findings"]
+    ] + [
+        {
+            "subject_type": "conflict",
+            "subject_id": item["conflict_id"],
+            "action": "resolve_conflict",
+            "preferred_source_id": item["observation_fact_ids"][0],
+            "rationale": "Reviewed the conflicting sources.",
+        }
+        for item in run["conflicts"]
+        if item["conflict_id"] in run["review_conflict_ids"]
+    ]
+    exceptions = _information_decisions(run)
+    assert exceptions
+    response = client.post(
+        f"{path}/review",
+        headers=reviewer,
+        json={"rationale": "Release request", "decisions": decisions + exceptions},
+    )
+    assert response.status_code == 400
+    assert "requires evidence before release" in response.json()["detail"]
+    assert database.list_review_events("deal-a", run["run_id"]) == ()
+
+    held = client.post(
+        f"{path}/review",
+        headers=reviewer,
+        json={
+            "rationale": "Request the missing evidence",
+            "decisions": decisions
+            + [{**exception, "action": "request_more_evidence"} for exception in exceptions],
+        },
+    )
+    assert held.status_code == 200, held.text
+    assert held.json()["status"] == "waiting_for_information"
+    for endpoint in ("/report", "/exports/report.pdf", "/exports/workbook.xlsx"):
+        assert client.get(path + endpoint, headers=reviewer).status_code == 409
+    audited = {event.action: event.detail for event in database.list_audit_events("deal-a")}
+    assert audited["deal_review_policy.updated"] == strict
+    assert audited["review_submitted"]["deal_review_policy"] == strict
+
+
 def test_review_rejects_partial_finding_disposition_without_history(tmp_path: Path) -> None:
     client, token, _ = _setup(tmp_path, DealRole.REVIEWER)
     headers = _headers(token)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -25,6 +26,7 @@ from ma_due_diligence.workflow_final.models import (
     HumanReviewSubmission,
     ReviewPolicy,
     ReviewRequest,
+    WorkflowState,
 )
 
 
@@ -72,6 +74,17 @@ def build_review_request(
     )
 
 
+def reviewable_documents(state: WorkflowState) -> dict[str, str]:
+    corpus = state.get("corpus")
+    if corpus is None:
+        return {}
+    return {
+        entry.document.document_id: entry.document.filename
+        for entry in corpus.documents
+        if entry.chunks
+    }
+
+
 def apply_review(
     findings: tuple[AttributedFinding, ...],
     conflicts: tuple[FactConflict, ...],
@@ -79,6 +92,7 @@ def apply_review(
     engagement_id: str,
     *,
     missing_item_ids: tuple[str, ...] = (),
+    review_documents: Mapping[str, str] | None = None,
 ) -> tuple[
     tuple[AttributedFinding, ...],
     tuple[FactConflict, ...],
@@ -170,6 +184,19 @@ def apply_review(
             if decision.action is ReviewActionType.REQUEST_MORE_EVIDENCE:
                 waiting_for_information = True
                 resulting = (StateField("status", "requested"),)
+            elif decision.action is ReviewActionType.CONFIRM_INFORMATION_EVIDENCE:
+                source_id = decision.preferred_source_id
+                if (
+                    source_id is None
+                    or review_documents is None
+                    or source_id not in review_documents
+                ):
+                    raise ValueError("confirmation requires a supporting document from this run")
+                resulting = (
+                    StateField("status", MissingInformationStatus.RECEIVED.value),
+                    StateField("document_id", source_id),
+                    StateField("filename", review_documents[source_id]),
+                )
             elif decision.action is ReviewActionType.ACCEPT_INFORMATION_EXCEPTION:
                 resulting = (
                     StateField("status", "unverified"),

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator
 
 from ma_due_diligence.domain import DiligenceWorkstream, ReviewActionType, Severity
 from ma_due_diligence.persistence.models import DealStatus
@@ -48,6 +48,13 @@ class PilotDealResponse(BaseModel):
     workstreams: tuple[str, ...]
     notes: str | None
     status: DealStatus
+
+
+class DealReviewPolicyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    layout: Literal["individual", "demo_grouped"]
+    allow_information_exceptions: StrictBool
 
 
 class CreatePilotDealRequest(BaseModel):

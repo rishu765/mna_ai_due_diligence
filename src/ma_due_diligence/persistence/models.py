@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from enum import StrEnum
-from typing import TypeAlias
+from typing import Literal, TypeAlias
 
 JsonObject: TypeAlias = dict[str, object]
 
@@ -42,6 +42,12 @@ class DealStatus(StrEnum):
     ARCHIVED = "archived"
 
 
+@dataclass(frozen=True, slots=True)
+class DealReviewPolicy:
+    layout: Literal["individual", "demo_grouped"] = "individual"
+    allow_information_exceptions: bool = True
+
+
 class StoredDocumentStatus(StrEnum):
     STORED = "stored"
     PROCESSING = "processing"
@@ -71,6 +77,7 @@ class PilotReviewEventType(StrEnum):
     SEVERITY_CHANGED = "severity_changed"
     INFORMATION_REQUESTED = "information_requested"
     CONFLICT_RESOLVED = "conflict_resolved"
+    INFORMATION_EVIDENCE_CONFIRMED = "information_evidence_confirmed"
     INFORMATION_EXCEPTION_ACCEPTED = "information_exception_accepted"
 
 

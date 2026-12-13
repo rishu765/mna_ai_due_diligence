@@ -370,7 +370,7 @@
     if (!state.user?.is_pilot_admin) return;
     const details = document.createElement("details");
     details.className = "panel";
-    details.innerHTML = '<summary>Workspace access and approved models</summary><div class="workspace-settings"></div>';
+    details.innerHTML = '<summary>Workspace access, models and review policy</summary><div class="workspace-settings"></div>';
     pageContent.append(details);
     details.addEventListener("toggle", () => {
       if (details.open) loadWorkspaceSettings(details.querySelector(".workspace-settings"));
@@ -384,9 +384,10 @@
     const roleOptions = ["viewer", "analyst", "reviewer"].map((role) =>
       `<option value="${role}">${pretty(role)}</option>`).join("");
     try {
-      const [members, modelPolicy] = await Promise.all([
+      const [members, modelPolicy, reviewPolicy] = await Promise.all([
         api(`${path}/memberships`),
         isDiligence ? api(`${path}/model-policy`) : null,
+        isDiligence ? api(`${path}/review-policy`) : null,
       ]);
       if (!container.isConnected) return;
       container.innerHTML = `
@@ -413,6 +414,17 @@
               ${escapeHtml(model.name)} · <code>${escapeHtml(model.digest.slice(0, 12))}</code></label>`).join("")
               || '<p class="muted">No local build is qualified on this deployment.</p>'}
             <button type="submit" class="button button-secondary">Save approved models</button>
+          </form>` : ""}
+        ${reviewPolicy ? `<h3>Review and release</h3>
+          <form id="deal-review-policy">
+            <label>Review layout<select name="layout">
+              <option value="individual" ${reviewPolicy.layout === "individual" ? "selected" : ""}>Individual decisions</option>
+              <option value="demo_grouped" ${reviewPolicy.layout === "demo_grouped" ? "selected" : ""}>Grouped demo decisions</option>
+            </select></label>
+            <label class="permission-check"><input type="checkbox" name="allow_information_exceptions" ${reviewPolicy.allow_information_exceptions ? "checked" : ""}>
+              Allow reviewers to accept a release exception and own the follow-up</label>
+            <p>When exceptions are disabled, missing blocking evidence must be supplied and reassessed before release.</p>
+            <button type="submit" class="button button-secondary">Save review policy</button>
           </form>` : ""}<p class="form-error" role="status"></p>`;
       const change = async (button, request) => {
         button.disabled = true;
@@ -445,6 +457,15 @@
         const member = members[Number(button.dataset.removeMember)];
         change(button, () => api(`${path}/memberships/${encodeURIComponent(member.user_id)}`, { method: "DELETE" }));
       }));
+      container.querySelector("#deal-review-policy")?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        change(form.querySelector("button"), () => api(`${path}/review-policy`, {
+          method: "PUT",
+          body: JSON.stringify({ layout: data.get("layout"), allow_information_exceptions: data.has("allow_information_exceptions") }),
+        }));
+      });
       container.querySelector("#deal-model-policy")?.addEventListener("submit", (event) => {
         event.preventDefault();
         const form = event.currentTarget;
@@ -1238,7 +1259,8 @@
     }</ul></details>`;
   }
 
-  function informationReviewCards(run) {
+  function informationReviewCards(run, allowExceptions) {
+    const sources = run.review_evidence_documents.map((document) => `<option value="${escapeHtml(document.document_id)}">${escapeHtml(document.filename)}</option>`).join("");
     return run.review_information_items.map((item) => `
       <article class="review-decision" data-information-id="${escapeHtml(item.item_id)}">
         <span class="severity">Unverified</span>
@@ -1247,10 +1269,28 @@
         <label>Disposition<select class="information-action" required>
           <option value="">Choose a disposition</option>
           <option value="request_more_evidence">Request evidence and hold report</option>
-          <option value="accept_information_exception">Accept release exception and own follow-up</option>
+          ${sources ? '<option value="confirm_information_evidence">Confirm supporting evidence</option>' : ""}
+          ${allowExceptions ? '<option value="accept_information_exception">Accept release exception and own follow-up</option>' : ""}
         </select></label>
-        <label>Reason<textarea class="review-rationale" rows="2" maxlength="2000" required></textarea></label>
+        ${sources ? `<label class="information-source-field" hidden>Supporting document
+          <select class="information-source" disabled><option value="">Choose a document from this run</option>${sources}</select></label>` : ""}
+        <label>Reason<textarea class="review-rationale" rows="2" maxlength="2000" placeholder="If confirming evidence, include its location and why it resolves this item." required></textarea></label>
       </article>`).join("");
+  }
+
+  function bindInformationSources() {
+    pageContent.querySelectorAll("[data-information-id]").forEach((card) => {
+      const action = card.querySelector(".information-action");
+      const field = card.querySelector(".information-source-field");
+      if (!field) return;
+      const source = field.querySelector("select");
+      action.addEventListener("change", () => {
+        const confirming = action.value === "confirm_information_evidence";
+        field.hidden = !confirming;
+        source.disabled = !confirming;
+        source.required = confirming;
+      });
+    });
   }
 
   function appendInformationDecisions(form, decisions) {
@@ -1261,12 +1301,21 @@
         toast("Choose a disposition and enter a reason for every unverified item.", true);
         return false;
       }
-      decisions.push({subject_type: "missing_information", subject_id: card.dataset.informationId, action, rationale});
+      const decision = { subject_type: "missing_information", subject_id: card.dataset.informationId, action, rationale };
+      if (action === "confirm_information_evidence") {
+        const documentId = card.querySelector(".information-source")?.value;
+        if (!documentId) {
+          toast("Choose a supporting document for each confirmed item.", true);
+          return false;
+        }
+        decision.preferred_source_id = documentId;
+      }
+      decisions.push(decision);
     }
     return true;
   }
 
-  function groupedReviewForm(groups) {
+  function groupedReviewForm(groups, policy) {
     const rationale = '<label>Reason<textarea class="review-rationale" rows="2" maxlength="500" required></textarea></label>';
     const cards = groups.map((group, index) => `
       <article class="review-decision" data-review-group="${index}">
@@ -1286,7 +1335,7 @@
       <p class="muted">Review findings and conflicts. Give each unverified information item its own disposition.</p>
       <form id="grouped-review-form" class="review-decision-list">
         ${cards}
-        ${informationReviewCards(state.run)}
+        ${informationReviewCards(state.run, policy.allow_information_exceptions)}
         <button class="button button-primary" type="submit">${three ? "Record the three decisions" : "Record pending decisions"}</button>
       </form>
       <details><summary>Individual exceptions</summary><p>Open the detailed form to override a single finding or conflict.</p><button class="button button-secondary" id="review-individually" type="button">Open detailed review</button></details></section>`;
@@ -1352,9 +1401,25 @@
       return;
     }
     const required = state.run.review_required;
-    const findingDecisions = pendingFindings(state.run).map((finding) => `
+    let policy;
+    if (required) {
+      try {
+        policy = await api(`/pilot/deals/${state.deal.deal_id}/review-policy`);
+      } catch (failure) {
+        if (revision === viewRevision) pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+        return;
+      }
+      if (revision !== viewRevision) return;
+    }
+    const findingPriority = ["critical", "high", "medium", "low"];
+    const findingDecisions = pendingFindings(state.run)
+      .slice().sort((a, b) => findingPriority.indexOf(a.severity) - findingPriority.indexOf(b.severity))
+      .map((finding) => `
       <article class="review-decision" data-finding-id="${escapeHtml(finding.finding_id)}">
         <div class="review-decision-heading"><div><span class="severity severity-${escapeHtml(finding.severity)}">${escapeHtml(finding.severity)}</span><h3>${escapeHtml(finding.title)}</h3></div><small>${escapeHtml(pretty(finding.workstream))} · ${finding.evidence.length} evidence item(s)</small></div>
+        <p>${escapeHtml(finding.description)}</p>
+        ${finding.evidence.length ? `<details><summary>Inspect source evidence</summary>
+          ${finding.evidence.map((source) => `<blockquote><strong>${escapeHtml(source.document_id || "Source")} · ${escapeHtml(evidenceLocator(source))}</strong><br>${escapeHtml(source.source_text || "")}</blockquote>`).join("")}</details>` : ""}
         <div class="review-fields">
           <label>Decision<select class="review-action" required><option value="">Choose a disposition</option><option value="approve_finding">Approve finding</option><option value="reject_finding">Reject finding</option><option value="change_severity">Change severity</option><option value="mark_nonmaterial">Mark non-material</option><option value="request_more_evidence">Request more evidence</option></select></label>
           <label class="review-severity-field" hidden>Revised severity<select class="review-severity"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></label>
@@ -1383,16 +1448,17 @@
       document.querySelector("#complete-review").addEventListener("click", completeReview);
       return;
     }
-    const groups = required ? groupedReview(state.run) : null;
+    const groups = policy?.layout === "demo_grouped" ? groupedReview(state.run) : null;
     if (groups && !detailed) {
       pageContent.innerHTML = `
         <div class="page-heading"><div><h2>Human review gate</h2><p>Review findings and choose which evidence controls the report.</p></div>${status(state.run.status)}</div>
         <details class="panel"><summary>Why review was requested</summary><ul>${state.run.review_reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("")}</ul></details>
         ${carriedReview(state.run)}
-        ${groupedReviewForm(groups)}
+        ${groupedReviewForm(groups, policy)}
         <section class="panel"><h3>Decision history</h3>${history}</section>`;
       document.querySelector("#grouped-review-form").addEventListener("submit", (event) => completeGroupedReview(event, groups));
       document.querySelector("#review-individually").addEventListener("click", () => renderReview(true));
+      bindInformationSources();
       return;
     }
     pageContent.innerHTML = `
@@ -1403,7 +1469,7 @@
         ${required ? `<div class="warning-box">${state.run.review_reasons.length} policy reasons require attention. Every pending finding needs one explicit disposition.</div>` : `<div class="warning-box">Review has been recorded in the immutable decision history.</div>`}
         <div class="review-list">${state.run.review_reasons.map((reason) => `<div class="review-row"><span>${escapeHtml(reason)}</span><span class="status">${required ? "Required" : "Reviewed trigger"}</span></div>`).join("") || '<p class="muted">No review triggers were recorded.</p>'}</div>
       </section>
-      ${required ? `<section class="panel ai-policy"><div><span class="eyebrow">CONTROLLED AI POLICY</span><h3>${state.aiPolicy.enabled ? `${escapeHtml(state.aiPolicy.provider_id)} · ${escapeHtml(state.aiPolicy.model_id)}` : "Drafting disabled"}</h3><p>${state.aiPolicy.enabled ? `${state.aiPolicy.external_processing ? "Approved external processing" : "No external data transfer"} · retention: ${escapeHtml(state.aiPolicy.retention_policy)} · training use: ${state.aiPolicy.training_use ? "yes" : "no"}` : "Review remains fully manual."}</p></div><div class="ai-policy-controls"><strong>Human approval required</strong><span>Cannot change finance, select a disposition, or submit review</span></div></section><section class="panel"><h3>Finding dispositions</h3><p class="muted">Review each finding independently. A request for more evidence records the request and prevents report release.</p><div class="review-decision-list">${findingDecisions}${conflictDecisions}${informationReviewCards(state.run)}</div><label>Overall review comment<textarea id="review-overall-rationale" rows="3" maxlength="2000" placeholder="Summarize the review performed across the complete findings set." required></textarea></label><button id="complete-review" class="button button-primary" type="button">Record decisions and apply review</button></section>` : state.run.report_available ? '<section class="panel"><button class="button button-secondary" data-action="report" type="button">Open reviewed report</button></section>' : '<section class="panel"><div class="warning-box">The run is waiting for requested information. No report has been released.</div></section>'}
+      ${required ? `<section class="panel ai-policy"><div><span class="eyebrow">CONTROLLED AI POLICY</span><h3>${state.aiPolicy.enabled ? `${escapeHtml(state.aiPolicy.provider_id)} · ${escapeHtml(state.aiPolicy.model_id)}` : "Drafting disabled"}</h3><p>${state.aiPolicy.enabled ? `${state.aiPolicy.external_processing ? "Approved external processing" : "No external data transfer"} · retention: ${escapeHtml(state.aiPolicy.retention_policy)} · training use: ${state.aiPolicy.training_use ? "yes" : "no"}` : "Review remains fully manual."}</p></div><div class="ai-policy-controls"><strong>Human approval required</strong><span>Cannot change finance, select a disposition, or submit review</span></div></section><section class="panel"><h3>Finding dispositions</h3><p class="muted">Review each finding independently. A request for more evidence records the request and prevents report release.</p><div class="review-decision-list">${informationReviewCards(state.run, policy?.allow_information_exceptions)}${conflictDecisions}${findingDecisions}</div><label>Overall review comment<textarea id="review-overall-rationale" rows="3" maxlength="2000" placeholder="Summarize the review performed across the complete findings set." required></textarea></label><button id="complete-review" class="button button-primary" type="button">Record decisions and apply review</button></section>` : state.run.report_available ? '<section class="panel"><button class="button button-secondary" data-action="report" type="button">Open reviewed report</button></section>' : '<section class="panel"><div class="warning-box">The run is waiting for requested information. No report has been released.</div></section>'}
       <section class="panel"><div class="page-heading"><div><h3>Immutable decision history</h3><p>${state.reviewHistory.event_count} append-only event(s) retained for this run.</p></div></div>${history}</section>`;
     document.querySelectorAll(".review-action").forEach((select) => select.addEventListener("change", () => {
       const severityField = select.closest(".review-decision").querySelector(".review-severity-field");
@@ -1412,6 +1478,7 @@
     document.querySelectorAll(".ai-draft-request").forEach((button) => button.addEventListener("click", generateAiDraft));
     document.querySelector("#complete-review")?.addEventListener("click", completeReview);
     document.querySelector("#review-as-groups")?.addEventListener("click", () => renderReview());
+    bindInformationSources();
     bindRouteButtons();
   }
 

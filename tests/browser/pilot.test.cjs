@@ -55,7 +55,7 @@ async function openNewDeal(t) {
 
 test("refresh and browser history preserve navigation until sign-out", { timeout: 60_000 }, async (t) => {
   const page = await openNewDeal(t);
-  await page.getByText("Workspace access and approved models", { exact: true }).click();
+  await page.getByText("Workspace access, models and review policy", { exact: true }).click();
   await heading(page, "Deal members").waitFor();
   await page.getByLabel("Existing account email").waitFor();
   await heading(page, "Approved model builds").waitFor();
@@ -219,6 +219,30 @@ test("uploaded evidence feeds analysis and explicit information exceptions relea
   });
   await citedConsent.first().locator("summary").click();
   await citedConsent.first().getByText(/Spruce Shops consent is required/).waitFor();
+  await nav(page, "overview").click();
+  const workspaceSettings = page.getByText("Workspace access, models and review policy", { exact: true });
+  await workspaceSettings.click();
+  const reviewPolicy = page.locator("#deal-review-policy");
+  assert.equal(await reviewPolicy.getByLabel("Review layout").inputValue(), "individual");
+  const exceptions = reviewPolicy.getByLabel(/Allow reviewers to accept a release exception/);
+  await exceptions.uncheck();
+  const saveReviewPolicy = async () => {
+    await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith("/review-policy")
+        && response.request().method() === "PUT" && response.ok()),
+      button(page, "Save review policy").click(),
+    ]);
+  };
+  await saveReviewPolicy();
+  await nav(page, "review").click();
+  await heading(page, "Finding dispositions").waitFor();
+  assert.ok(await page.locator("[data-finding-id]").count() > 0);
+  assert.equal(await page.locator('option[value="accept_information_exception"]').count(), 0);
+  await nav(page, "overview").click();
+  await workspaceSettings.click();
+  await reviewPolicy.getByLabel("Review layout").selectOption("demo_grouped");
+  await exceptions.check();
+  await saveReviewPolicy();
   await nav(page, "review").click();
   await heading(page, "Pending review decisions").waitFor();
   await nav(page, "report").click();

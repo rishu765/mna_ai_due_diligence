@@ -10,6 +10,7 @@ from ma_due_diligence.domain import (
     DealImpactArea,
     DiligenceWorkstream,
     HumanReviewAction,
+    MissingInformationStatus,
     ReviewActionType,
     Severity,
     SupportStatus,
@@ -326,12 +327,33 @@ def _default_narrative(
     if grounded:
         return " ".join(grounded)
     if section_id == "missing":
-        return " ".join(item.reason_needed for item in coordinator.missing_information)
+        return (
+            " ".join(
+                item.reason_needed
+                for item in coordinator.missing_information
+                if item.status is not MissingInformationStatus.RECEIVED
+            )
+            or "No open information requests."
+        )
     if section_id == "requests":
         return " ".join(item.question for item in coordinator.requests)
     if section_id == "review":
         return (
-            " ".join(f"{item.action.value}: {item.rationale}" for item in reviews)
+            " ".join(
+                f"{item.action.value} ({item.reviewer}): {item.rationale}"
+                + (
+                    " Supporting evidence: "
+                    + ", ".join(
+                        f"{field.name}={field.value}"
+                        for field in item.resulting_state
+                        if field.name in {"document_id", "filename"}
+                    )
+                    + "."
+                    if item.action is ReviewActionType.CONFIRM_INFORMATION_EVIDENCE
+                    else ""
+                )
+                for item in reviews
+            )
             or "No analyst decisions were recorded."
         )
     if section_id == "limitations":

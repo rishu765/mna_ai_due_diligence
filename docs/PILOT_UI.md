@@ -203,3 +203,11 @@ For explicitly comparable fiscal-year figures in the supported formats, differin
 shown together. Period, reporting basis, and currency must match, and equivalent scales are
 normalized. These checks use the retrieved evidence and mark deterministic dispositions separately
 from model-selected answers.
+
+## Deal review policy
+
+Pilot administrators can set **Review and release** under **Overview → Workspace access, models and review policy**. New workspaces open review as individual decisions. Existing workspaces retain their grouped demo layout until an administrator changes it. Both layouts require a decision for each pending finding, conflict, and blocking information item.
+
+A deal may require evidence for every blocker. To clear an item, a reviewer selects **Confirm supporting evidence**, chooses an indexed document from that run, and records its location and why it answers the item. If the evidence arrives after the run, upload it and run analysis again before sign-off. The review history records the reviewer, source document, and rationale. The system validates that the document belongs to the run. The reviewer determines whether it supports the decision.
+
+If a deal permits exceptions, a reviewer may explicitly accept one and own the follow-up. The report still identifies the item as unverified. Requesting evidence holds the report and both exports. Policy changes apply to pending reviews and are recorded in the audit log. Previously released reports retain their original review history.
