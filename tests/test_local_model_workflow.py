@@ -166,6 +166,7 @@ class TestRuntime(Ollama):
         super().__init__("http://127.0.0.1:11434")
         self.tags = {"local:a": "a" * 64, "local:b": "b" * 64}
         self.fail = False
+        self.loaded: list[dict[str, object]] = []
 
     def installed(self) -> dict[str, str]:
         if self.fail:
@@ -175,6 +176,8 @@ class TestRuntime(Ollama):
     def request(
         self, path: str, body: dict[str, object] | None = None, *, timeout: int = 3
     ) -> dict[str, object]:
+        if path == "/api/ps":
+            return {"models": self.loaded}
         assert path == "/api/chat"
         return {"done_reason": "stop", "message": {"content": '{"source":"A1"}'}}
 
@@ -205,6 +208,10 @@ def test_picker_checks_build_memory_and_persists_per_user(
     assert restarted.resolve("first")[0] is None
     assert restarted.resolve("second")[0] is not None
     monkeypatch.setattr("ma_due_diligence.api.local_models.available_ram_mib", lambda: 800)
+    assert restarted.resolve("second")[0] is None
+    runtime.loaded = [{"name": "local:a", "digest": "a" * 64, "context_length": 4096}]
+    assert restarted.resolve("second")[1]["selected"] == "local:a"
+    runtime.loaded[0]["context_length"] = 2048
     assert restarted.resolve("second")[0] is None
     runtime.fail = True
     assert "unavailable" in str(restarted.resolve("second")[1]["reason"])

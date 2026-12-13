@@ -212,12 +212,32 @@ class LocalModels:
         installed = self.client.installed()
         ram = available_ram_mib()
         gpu = available_gpu_mib() if any(row.minimum_gpu_mib for row in self.qualified) else None
+        resident: set[str] = set()
+        if (
+            ram is not None
+            and ram >= 768
+            and any(
+                ram < row.minimum_ram_mib and installed.get(row.name) == row.digest
+                for row in self.qualified
+            )
+        ):
+            try:
+                active = cast(list[dict[str, object]], self.client.request("/api/ps")["models"])
+                resident = {
+                    str(model["name"])
+                    for model in active
+                    if model.get("context_length") == 4096
+                    and installed.get(str(model["name"])) == model.get("digest")
+                }
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
         return tuple(
             row
             for row in self.qualified
             if installed.get(row.name) == row.digest
             and (
                 (ram is not None and ram >= row.minimum_ram_mib)
+                or row.name in resident
                 or (
                     row.minimum_gpu_mib is not None
                     and gpu is not None
