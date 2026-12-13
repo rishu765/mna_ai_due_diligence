@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ from ma_due_diligence.persistence import (
     PilotDatabase,
     PilotDealRecord,
 )
+from ma_due_diligence.persistence.models import DealReviewPolicy
 from ma_due_diligence.security import (
     AuthenticationError,
     AuthorizationError,
@@ -39,6 +41,7 @@ from ma_due_diligence.security.service import PilotAuthService
 from ma_due_diligence.specialists.models import DiligenceQuestion
 from ma_due_diligence.workflow_final import HumanReviewSubmission, ReviewDecision
 from ma_due_diligence.workflow_final.models import WorkflowState, WorkflowStatus
+from ma_due_diligence.workflow_final.review import reviewable_documents
 from ma_due_diligence.workflow_final.rule_inputs import available_rule_inputs
 
 from .equity_research import (
@@ -81,6 +84,7 @@ from .pilot_schemas import (
     CreatePilotDealRequest,
     DealMembershipResponse,
     DealModelPolicyRequest,
+    DealReviewPolicyRequest,
     EquityScenarioRequest,
     EquitySearchRequest,
     PilotDealResponse,
@@ -114,6 +118,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         description="Authenticated and deal-isolated pilot boundary.",
     )
     throttle = LoginThrottle(context.http_security)
+    review_lock = Lock()
     app.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=list(context.http_security.allowed_hosts),
@@ -298,7 +303,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
-        context.database.create_deal(deal)
+        context.database.create_deal(deal, review_policy=DealReviewPolicy())
         return _deal_payload(deal)
 
     @app.get("/pilot/deals/{deal_id}/equity-research/brief")
@@ -450,6 +455,39 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             "approved": [{"name": name, "digest": digest} for name, digest in sorted(approved)],
             "qualified": [{"name": row.name, "digest": row.digest} for row in qualified],
         }
+
+    @app.get("/pilot/deals/{deal_id}/review-policy")
+    def get_review_policy(
+        deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
+    ) -> DealReviewPolicy:
+        rule_workspace(deal_id, authenticated)
+        return context.database.deal_review_policy(deal_id)
+
+    @app.put("/pilot/deals/{deal_id}/review-policy")
+    def set_review_policy(
+        deal_id: str,
+        payload: DealReviewPolicyRequest,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> DealReviewPolicy:
+        require_deal_admin(deal_id, authenticated)
+        rule_workspace(deal_id, authenticated)
+        policy = DealReviewPolicy(payload.layout, payload.allow_information_exceptions)
+        with review_lock:
+            context.database.set_deal_review_policy(
+                deal_id,
+                policy,
+                PilotAuditEvent(
+                    event_id=f"audit-{uuid4().hex}",
+                    deal_id=deal_id,
+                    actor_id=authenticated.user_id,
+                    action="deal_review_policy.updated",
+                    object_type="deal",
+                    object_id=deal_id,
+                    detail=asdict(policy),
+                    occurred_at=datetime.now(UTC),
+                ),
+            )
+        return policy
 
     @app.get("/pilot/deals/{deal_id}/model-policy")
     def get_model_policy(
@@ -985,48 +1023,51 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
     ) -> dict[str, object]:
         runs = _runs_or_503(context)
         try:
-            context.auth.require_permission(authenticated, deal_id, Permission.REVIEW_DECIDE)
-            existing = runs.state(deal_id=deal_id, run_id=run_id)
-            if existing.get("status") is not WorkflowStatus.REVIEW_REQUIRED:
-                raise HTTPException(status_code=409, detail="run is not awaiting review")
-            _validate_complete_review(existing, payload)
-            ai_draft_ids: dict[tuple[str, str], str] = {}
-            for item in payload.decisions:
-                if item.ai_draft_id is None:
-                    continue
-                if item.subject_type != "finding":
-                    raise ValueError("AI drafts may be attached only to finding decisions")
-                ai = _ai_or_503(context)
-                ai.validate_reference(
+            with review_lock:
+                context.auth.require_permission(authenticated, deal_id, Permission.REVIEW_DECIDE)
+                existing = runs.state(deal_id=deal_id, run_id=run_id)
+                if existing.get("status") is not WorkflowStatus.REVIEW_REQUIRED:
+                    raise HTTPException(status_code=409, detail="run is not awaiting review")
+                policy = context.database.deal_review_policy(deal_id)
+                _validate_complete_review(existing, payload, policy)
+                ai_draft_ids: dict[tuple[str, str], str] = {}
+                for item in payload.decisions:
+                    if item.ai_draft_id is None:
+                        continue
+                    if item.subject_type != "finding":
+                        raise ValueError("AI drafts may be attached only to finding decisions")
+                    ai = _ai_or_503(context)
+                    ai.validate_reference(
+                        deal_id=deal_id,
+                        run_id=run_id,
+                        finding_id=item.subject_id,
+                        draft_id=item.ai_draft_id,
+                    )
+                    ai_draft_ids[(item.subject_type, item.subject_id)] = item.ai_draft_id
+                decisions = tuple(
+                    ReviewDecision(
+                        item.subject_type,
+                        item.subject_id,
+                        item.action,
+                        item.rationale,
+                        item.severity,
+                        item.preferred_source_id,
+                    )
+                    for item in payload.decisions
+                )
+                state = runs.resume(
                     deal_id=deal_id,
                     run_id=run_id,
-                    finding_id=item.subject_id,
-                    draft_id=item.ai_draft_id,
+                    actor_id=authenticated.user_id,
+                    submission=HumanReviewSubmission(
+                        authenticated.display_name,
+                        payload.rationale,
+                        decisions,
+                        datetime.now(UTC),
+                    ),
+                    ai_draft_ids=ai_draft_ids,
+                    deal_review_policy=policy,
                 )
-                ai_draft_ids[(item.subject_type, item.subject_id)] = item.ai_draft_id
-            decisions = tuple(
-                ReviewDecision(
-                    item.subject_type,
-                    item.subject_id,
-                    item.action,
-                    item.rationale,
-                    item.severity,
-                    item.preferred_source_id,
-                )
-                for item in payload.decisions
-            )
-            state = runs.resume(
-                deal_id=deal_id,
-                run_id=run_id,
-                actor_id=authenticated.user_id,
-                submission=HumanReviewSubmission(
-                    authenticated.display_name,
-                    payload.rationale,
-                    decisions,
-                    datetime.now(UTC),
-                ),
-                ai_draft_ids=ai_draft_ids,
-            )
         except AuthorizationError as error:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN, detail="access denied"
@@ -1180,6 +1221,7 @@ def _deal_payload(deal: PilotDealRecord) -> dict[str, object]:
 def _validate_complete_review(
     state: WorkflowState,
     payload: PilotReviewSubmissionRequest,
+    policy: DealReviewPolicy,
 ) -> None:
     coordinator = state.get("specialist_result")
     request = state.get("review_request")
@@ -1199,6 +1241,7 @@ def _validate_complete_review(
         ReviewActionType.MARK_NONMATERIAL,
         ReviewActionType.REQUEST_MORE_EVIDENCE,
     }
+    evidence_documents = reviewable_documents(state)
     for item in payload.decisions:
         if item.subject_type == "finding" and item.action not in finding_actions:
             raise ValueError(f"action {item.action.value} is invalid for a finding")
@@ -1207,10 +1250,17 @@ def _validate_complete_review(
         if item.subject_type == "missing_information" and item.action not in {
             ReviewActionType.REQUEST_MORE_EVIDENCE,
             ReviewActionType.ACCEPT_INFORMATION_EXCEPTION,
+            ReviewActionType.CONFIRM_INFORMATION_EVIDENCE,
         }:
             raise ValueError(
-                "missing information requires an evidence request or a release exception"
+                "missing information requires an evidence request, confirmation or release exception"
             )
+        if (
+            item.subject_type == "missing_information"
+            and item.action is ReviewActionType.CONFIRM_INFORMATION_EVIDENCE
+            and item.preferred_source_id not in evidence_documents
+        ):
+            raise ValueError("confirmation requires a supporting document from this run")
     expected_findings = {item.finding.finding_id for item in coordinator.findings}
     expected_findings.difference_update(state.get("carried_approvals", {}))
     submitted_findings = {
@@ -1233,6 +1283,12 @@ def _validate_complete_review(
             f"every required conflict requires one resolution; missing={missing}, unexpected={unexpected}"
         )
 
+    if not policy.allow_information_exceptions and any(
+        item.action is ReviewActionType.ACCEPT_INFORMATION_EXCEPTION for item in payload.decisions
+    ):
+        raise ValueError(
+            "This deal requires evidence before release. Request the missing evidence."
+        )
     submitted_information = {key for kind, key in subjects if kind == "missing_information"}
     if submitted_information != set(request.missing_item_ids):
         raise ValueError("every blocking information item requires its own disposition")

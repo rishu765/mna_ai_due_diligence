@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -28,6 +28,7 @@ from ma_due_diligence.persistence import (
     PilotReviewEventType,
     PilotRunRecord,
 )
+from ma_due_diligence.persistence.models import DealReviewPolicy
 from ma_due_diligence.specialists.fixtures import (
     build_specialist_engagement,
     create_specialist_fixture_vdr,
@@ -46,6 +47,7 @@ from ma_due_diligence.workflow_final.models import (
     citation_from_evidence,
 )
 from ma_due_diligence.workflow_final.rerun import RerunBaseline, chunk_keys, finding_snapshots
+from ma_due_diligence.workflow_final.review import reviewable_documents
 
 from .pilot_documents import PilotDocumentProcessingService
 from .pilot_rules import policy_payload, rule_results_payload
@@ -223,6 +225,7 @@ class PilotRunService:
         actor_id: str,
         submission: HumanReviewSubmission,
         ai_draft_ids: dict[tuple[str, str], str] | None = None,
+        deal_review_policy: DealReviewPolicy | None = None,
     ) -> WorkflowState:
         record = self._database.get_run(deal_id, run_id)
         if record is None:
@@ -256,6 +259,11 @@ class PilotRunService:
                     "decision_count": len(submission.decisions),
                     "ai_assisted_decision_count": len(ai_draft_ids or {}),
                     "status": state["status"].value,
+                    **(
+                        {"deal_review_policy": asdict(deal_review_policy)}
+                        if deal_review_policy is not None
+                        else {}
+                    ),
                 },
                 occurred_at=submission.recorded_at,
             ),
@@ -275,16 +283,20 @@ class PilotRunService:
 
 def report_is_releasable(state: WorkflowState) -> bool:
     request = state.get("review_request")
-    exceptions = {
+    addressed = {
         action.subject_id
         for action in state.get("review_actions", ())
         if action.subject_type == "missing_information"
-        and action.action is ReviewActionType.ACCEPT_INFORMATION_EXCEPTION
+        and action.action
+        in {
+            ReviewActionType.ACCEPT_INFORMATION_EXCEPTION,
+            ReviewActionType.CONFIRM_INFORMATION_EVIDENCE,
+        }
     }
     return (
         state.get("status") in {WorkflowStatus.COMPLETED, WorkflowStatus.COMPLETED_WITH_WARNINGS}
         and state.get("report") is not None
-        and (request is None or set(request.missing_item_ids).issubset(exceptions))
+        and (request is None or set(request.missing_item_ids).issubset(addressed))
     )
 
 
@@ -374,6 +386,12 @@ def run_payload(run_id: str, state: WorkflowState) -> dict[str, object]:
         "source": None
         if workflow_request is None
         else ("uploaded" if workflow_request.manifest_path is None else "demo"),
+        "review_evidence_documents": [
+            {"document_id": document_id, "filename": filename}
+            for document_id, filename in reviewable_documents(state).items()
+        ]
+        if state.get("status") is WorkflowStatus.REVIEW_REQUIRED
+        else [],
         "source_documents": [
             {"document_id": item.document_id, "filename": item.filename}
             for item in state.get("documents", ())
@@ -501,6 +519,7 @@ _REVIEW_EVENT_TYPE = {
     ReviewActionType.MARK_NONMATERIAL: PilotReviewEventType.EDITED,
     ReviewActionType.REQUEST_MORE_EVIDENCE: PilotReviewEventType.INFORMATION_REQUESTED,
     ReviewActionType.RESOLVE_CONFLICT: PilotReviewEventType.CONFLICT_RESOLVED,
+    ReviewActionType.CONFIRM_INFORMATION_EVIDENCE: PilotReviewEventType.INFORMATION_EVIDENCE_CONFIRMED,
     ReviewActionType.ACCEPT_INFORMATION_EXCEPTION: PilotReviewEventType.INFORMATION_EXCEPTION_ACCEPTED,
 }
 

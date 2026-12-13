@@ -11,7 +11,13 @@ from typing import Any, cast
 from langgraph.types import interrupt
 
 from ma_due_diligence.deal_rules import CUSTOMER_CONCENTRATION, DEFAULT_POLICY, evaluate_rules
-from ma_due_diligence.domain import FindingStatus, ReviewActionType, ReviewStatus, Severity
+from ma_due_diligence.domain import (
+    FindingStatus,
+    MissingInformationStatus,
+    ReviewActionType,
+    ReviewStatus,
+    Severity,
+)
 from ma_due_diligence.errors import IndexingError, VdrIngestionError
 from ma_due_diligence.retrieval.embedding import DeterministicHashEmbedder
 from ma_due_diligence.retrieval.index import InMemoryDiligenceIndex
@@ -43,7 +49,11 @@ from ma_due_diligence.workflow_final.rerun import (
     remap_evidence,
     retrieval_signature,
 )
-from ma_due_diligence.workflow_final.review import apply_review, build_review_request
+from ma_due_diligence.workflow_final.review import (
+    apply_review,
+    build_review_request,
+    reviewable_documents,
+)
 from ma_due_diligence.workflow_final.rule_inputs import available_rule_inputs, rule_findings
 from ma_due_diligence.workflow_final.services import WorkflowServices
 
@@ -437,11 +447,23 @@ class WorkflowNodes:
                 submission,
                 state["request"].run_id,
                 missing_item_ids=state["review_request"].missing_item_ids,
+                review_documents=reviewable_documents(state),
             )
         except (KeyError, TypeError, ValueError) as error:
             return self._fail(state, FailureCode.INVALID_INPUT, "human_review", str(error), started)
+        confirmed_items = {
+            action.subject_id
+            for action in actions
+            if action.action is ReviewActionType.CONFIRM_INFORMATION_EVIDENCE
+        }
         coordinator = replace(
             state["specialist_result"],
+            missing_information=tuple(
+                replace(item, status=MissingInformationStatus.RECEIVED)
+                if item.missing_item_id in confirmed_items
+                else item
+                for item in state["specialist_result"].missing_information
+            ),
             findings=findings,
             investigation=replace(state["specialist_result"].investigation, conflicts=conflicts),
         )

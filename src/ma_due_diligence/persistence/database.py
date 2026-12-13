@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -32,6 +32,7 @@ from ma_due_diligence.security.models import (
 
 from .models import (
     ArtifactKind,
+    DealReviewPolicy,
     DealStatus,
     JsonObject,
     PilotArtifactRecord,
@@ -44,7 +45,16 @@ from .models import (
     StoredDocumentStatus,
 )
 
-_SCHEMA_VERSION = 6
+_SCHEMA_VERSION = 7
+
+_DEAL_REVIEW_POLICY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS pilot_deal_review_policies (
+    deal_id TEXT PRIMARY KEY NOT NULL,
+    layout TEXT NOT NULL CHECK (layout IN ('individual', 'demo_grouped')),
+    allow_information_exceptions INTEGER NOT NULL CHECK (allow_information_exceptions IN (0, 1)),
+    FOREIGN KEY (deal_id) REFERENCES pilot_deals(deal_id) ON DELETE CASCADE
+)
+"""
 
 _SCHEMA_V6 = """
 CREATE TABLE IF NOT EXISTS pilot_deal_approved_models (
@@ -352,6 +362,11 @@ class PilotDatabase:
             connection.execute(_SCHEMA_V6)
             connection.execute(
                 "INSERT OR IGNORE INTO pilot_schema_migrations(version, applied_at) "
+                "VALUES (6, datetime('now'))"
+            )
+            connection.execute(_DEAL_REVIEW_POLICY_SCHEMA)
+            connection.execute(
+                "INSERT OR IGNORE INTO pilot_schema_migrations(version, applied_at) "
                 "VALUES (?, datetime('now'))",
                 (_SCHEMA_VERSION,),
             )
@@ -409,7 +424,9 @@ class PilotDatabase:
             row = connection.execute("PRAGMA quick_check").fetchone()
         return row is not None and str(row[0]) == "ok"
 
-    def create_deal(self, record: PilotDealRecord) -> None:
+    def create_deal(
+        self, record: PilotDealRecord, *, review_policy: DealReviewPolicy | None = None
+    ) -> None:
         try:
             with self._connection() as connection:
                 connection.execute(
@@ -438,6 +455,8 @@ class PilotDatabase:
                         record.updated_at.isoformat(),
                     ),
                 )
+                if review_policy is not None:
+                    _upsert_review_policy(connection, record.deal_id, review_policy)
         except sqlite3.IntegrityError as error:
             raise PersistenceConflictError(f"deal_id already exists: {record.deal_id}") from error
 
@@ -610,6 +629,27 @@ class PilotDatabase:
             )
             if cursor.rowcount != 1:
                 raise KeyError("membership not found")
+            _append_audit_event(connection, self._fields, event)
+
+    def deal_review_policy(self, deal_id: str) -> DealReviewPolicy:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT layout, allow_information_exceptions "
+                "FROM pilot_deal_review_policies WHERE deal_id = ?",
+                (deal_id,),
+            ).fetchone()
+        if row is None:
+            return DealReviewPolicy(layout="demo_grouped")
+        layout: Literal["individual", "demo_grouped"] = (
+            "demo_grouped" if row["layout"] == "demo_grouped" else "individual"
+        )
+        return DealReviewPolicy(layout=layout, allow_information_exceptions=bool(row[1]))
+
+    def set_deal_review_policy(
+        self, deal_id: str, policy: DealReviewPolicy, event: PilotAuditEvent
+    ) -> None:
+        with self._connection() as connection:
+            _upsert_review_policy(connection, deal_id, policy)
             _append_audit_event(connection, self._fields, event)
 
     def approved_models(self, deal_id: str) -> frozenset[tuple[str, str]]:
@@ -1282,6 +1322,20 @@ def _append_review_events(
                 event.occurred_at.isoformat(),
             ),
         )
+
+
+def _upsert_review_policy(
+    connection: sqlite3.Connection, deal_id: str, policy: DealReviewPolicy
+) -> None:
+    connection.execute(
+        """
+        INSERT INTO pilot_deal_review_policies (deal_id, layout, allow_information_exceptions)
+        VALUES (?, ?, ?)
+        ON CONFLICT(deal_id) DO UPDATE SET layout = excluded.layout,
+            allow_information_exceptions = excluded.allow_information_exceptions
+        """,
+        (deal_id, policy.layout, policy.allow_information_exceptions),
+    )
 
 
 def _append_audit_event(
