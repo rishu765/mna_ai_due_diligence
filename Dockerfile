@@ -5,9 +5,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     MADD_BIND_HOST=0.0.0.0 \
     MADD_PORT=8000 \
-    MADD_PILOT_DATA_DIR=/data
+    MADD_PILOT_DATA_DIR=/data \
+    TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata
 
-RUN groupadd --system madd && useradd --system --gid madd --create-home madd
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd --system madd && useradd --system --gid madd --create-home madd
 
 WORKDIR /app
 COPY pyproject.toml README.md ./

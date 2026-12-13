@@ -77,12 +77,17 @@ class VdrDocumentParser:
                 if pdf.needs_pass:
                     raise DocumentParseError("encrypted PDF is not supported")
                 for page_index in range(pdf.page_count):
-                    page = pdf.load_page(page_index)
-                    # PDF newlines often mark visual line wraps within a paragraph.
-                    blocks = cast(
-                        list[tuple[float, float, float, float, str, int, int]],
-                        page.get_text("blocks"),
-                    )
+                    page_number = page_index + 1
+                    try:
+                        page = pdf.load_page(page_index)
+                        # PDF newlines often mark visual line wraps within a paragraph.
+                        blocks = cast(
+                            list[tuple[float, float, float, float, str, int, int]],
+                            page.get_text("blocks"),
+                        )
+                    except (RuntimeError, ValueError):
+                        warnings.append(f"Page {page_number} could not be read.")
+                        continue
                     text = normalize_source_text(
                         "\n\n".join(" ".join(block[4].split()) for block in blocks if block[6] == 0)
                     )
@@ -116,8 +121,8 @@ class VdrDocumentParser:
         try:
             text_page = page.get_textpage_ocr(language="eng", dpi=150, full=True)
             return normalize_source_text(cast(str, page.get_text("text", textpage=text_page)))
-        except Exception as error:
-            warnings.append(f"Page {page_number} OCR failed: {error}")
+        except (RuntimeError, ValueError):
+            warnings.append(f"Page {page_number} OCR could not extract text.")
             return ""
 
     @staticmethod

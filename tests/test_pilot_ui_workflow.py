@@ -616,6 +616,16 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
             b"Customer agreement - Spruce Shops\n"
             b"Section 7 Change of control. Spruce Shops consent is required before a change of control.",
         )
+        broken = client.post(
+            f"/pilot/deals/{deal_id}/documents",
+            headers={
+                **upload_headers,
+                "X-Filename": "unreadable_appendix.pdf",
+                "Content-Type": "application/pdf",
+            },
+            content=b"%PDF-1.7\ntruncated appendix",
+        )
+        assert broken.status_code == 201 and broken.json()["status"] == "failed"
         invalid_payloads: tuple[object, ...] = (
             None,
             {"questions": []},
@@ -680,6 +690,11 @@ def test_uploaded_run_uses_only_workspace_evidence_and_releases_after_review(
         assert report.status_code == 200, report.text
         persisted = runtime.runs.state(deal_id=deal_id, run_id=run["run_id"])
         assert "uploaded data room" in persisted["report"].limitations[0]
+        assert any(
+            "unreadable_appendix.pdf" in item and "coverage" in item
+            for item in report.json()["report"]["limitations"]
+        )
+        assert any("coverage is incomplete" in warning for warning in legal_result["warnings"])
         assert (
             client.get(status_path, headers=headers).json()["question_results"]
             == run["question_results"]

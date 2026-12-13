@@ -836,10 +836,10 @@
     output.innerHTML = '<p class="draft-progress"><span class="spinner" aria-hidden="true"></span>Preparing cited answer… <small>The first draft can take longer while the local model loads.</small></p>';
     try {
       const answer = await api(path, { method: "POST" });
-      const label = { answered: "Draft answer", conflicting: "Conflicting evidence", insufficient: "Insufficient evidence" }[answer.status];
+      const label = { answered: "Draft answer", conflicting: "Conflicting evidence", review_required: "Review amendment", insufficient: "Insufficient evidence" }[answer.status];
       const attribution = answer.model
         ? `<p class="muted">${escapeHtml(answer.model.name)} · ${escapeHtml(answer.model.digest.slice(0, 12))}</p>` : "";
-      output.innerHTML = `<h4>${escapeHtml(label)}</h4>${attribution}${answer.points.map((point) => `${answer.model ? "" : `<p>${escapeHtml(point.text)}</p>`}
+      output.innerHTML = `<h4>${escapeHtml(label)}</h4>${answer.reason ? `<p>${escapeHtml(answer.reason)}</p>` : ""}${attribution}${answer.points.map((point) => `${answer.model || answer.method === "evidence_check" ? "" : `<p>${escapeHtml(point.text)}</p>`}
         ${point.citations.map((citation) => `<blockquote><strong>${escapeHtml(citation.filename)}</strong>
           <small>${escapeHtml(citation.locator)}</small><p>${escapeHtml(citation.quote)}</p></blockquote>`).join("")}`).join("")}`;
     } catch (failure) {

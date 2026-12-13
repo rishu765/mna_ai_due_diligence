@@ -192,3 +192,14 @@ Ollama. Removing approval blocks subsequent answer requests. Missing approvals d
 default, including for pre-existing deals, without hiding retrieved excerpts or using another provider.
 These approvals apply to local answers to diligence questions. Review-rationale drafting remains
 subject to its separate provider policy.
+
+## Stress cases for cited answers
+
+For consent-status questions, a requirement clause does not establish that consent was given.
+DealLens requires direct evidence of the event and abstains when the retrieved passages lack it.
+When retrieved evidence includes an amendment explicitly changing the same section as another
+source, the draft surfaces both passages for review of execution, effective date, and applicability.
+For explicitly comparable fiscal-year figures in the supported formats, differing values are
+shown together. Period, reporting basis, and currency must match, and equivalent scales are
+normalized. These checks use the retrieved evidence and mark deterministic dispositions separately
+from model-selected answers.

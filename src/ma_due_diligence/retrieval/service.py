@@ -232,6 +232,7 @@ class HybridDiligenceRetriever:
             )
         parse_codes = {
             IngestionIssueCode.PARSE_FAILED,
+            IngestionIssueCode.PARTIAL_PARSE,
             IngestionIssueCode.EMPTY_DOCUMENT,
             IngestionIssueCode.UNSUPPORTED_FORMAT,
         }
@@ -239,7 +240,7 @@ class HybridDiligenceRetriever:
             warnings.append(
                 RetrievalWarning(
                     RetrievalWarningCode.PARSE_FAILURES_PRESENT,
-                    "Some VDR documents could not be parsed or were unsupported.",
+                    "Document coverage is incomplete. Some files or pages could not be read.",
                 )
             )
         return tuple(warnings)

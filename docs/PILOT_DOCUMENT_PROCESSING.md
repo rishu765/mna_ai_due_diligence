@@ -112,3 +112,11 @@ recoverable PDF parse failure, malicious-content rejection, duplicate rejection,
 size limits, audit history, batch status, authorization, and cross-deal denial. The original VDR
 ingestion suite remains unchanged to prove the optional OCR/table settings do not alter the frozen
 default parser behavior.
+
+## Scanned and incomplete PDF evidence
+
+The pilot image includes English Tesseract OCR. Image-only pages are read with OCR, and
+retrievable passages retain physical page numbers. If individual pages are unreadable, DealLens
+keeps the readable pages and records a partial document. A file with no readable content stays
+failed and is excluded from analysis. Analysis and released reports disclose incomplete coverage,
+including affected files and available page-level warnings.
