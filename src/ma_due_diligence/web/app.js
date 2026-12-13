@@ -271,26 +271,62 @@
     const createButton = state.user?.is_pilot_admin
       ? '<button id="new-deal" class="button button-primary" type="button">Create deal</button>'
       : "";
-    const cards = state.deals.length
-      ? state.deals.map((deal) => `
-          <article class="deal-card">
-            <button type="button" data-deal-id="${escapeHtml(deal.deal_id)}">
-              <span class="status status-${escapeHtml(deal.status)}">${pretty(deal.status)}</span>
-              <h3>${escapeHtml(deal.name)}</h3>
-              <p>${escapeHtml(deal.target_name)}</p>
-              <div class="deal-meta">
-                <span>${escapeHtml(deal.transaction_type)}</span>
-                <span>${escapeHtml(deal.reporting_currency)} · ${escapeHtml(deal.as_of_date)}</span>
-              </div>
-            </button>
-          </article>`).join("")
-      : `<div class="panel empty-state"><div class="empty-icon">◆</div><h3>No deals assigned</h3><p>Ask a pilot administrator to assign you to a deal workspace.</p></div>`;
+    const reviewCount = state.deals.filter((deal) => deal.status === "review_required").length;
+    const completedCount = state.deals.filter((deal) => ["completed", "completed_with_warnings"].includes(deal.status)).length;
+    const stages = [...new Set(state.deals.map((deal) => deal.status))];
+    const rows = state.deals.map((deal) => `<tr data-deal-row="${escapeHtml(deal.deal_id)}">
+      <th scope="row"><button class="deal-link" type="button" data-deal-id="${escapeHtml(deal.deal_id)}">${escapeHtml(deal.name)}</button>
+        <span class="deal-target">${escapeHtml(deal.target_name)}</span></th>
+      <td>${escapeHtml(pretty(deal.transaction_type))}</td>
+      <td>${status(deal.status)}</td>
+      <td class="numeric-cell">${escapeHtml(deal.as_of_date)}</td>
+      <td><span class="currency-code">${escapeHtml(deal.reporting_currency)}</span></td>
+    </tr>`).join("");
     pageContent.innerHTML = `
-      <div class="page-heading"><div><h2>Your workspaces</h2><p>Open an M&amp;A deal or public equity research workspace.</p></div>${createButton}</div>
-      <div class="card-grid">${cards}</div>`;
-    pageContent.querySelectorAll("[data-deal-id]").forEach((button) => {
-      button.addEventListener("click", () => setDeal(button.dataset.dealId));
-    });
+      <section class="transaction-hero">
+        <div><h2>Your workspaces</h2><p>Manage deal diligence and public equity research.</p></div>${createButton}
+      </section>
+      ${state.deals.length ? `
+        <div class="stats portfolio-stats">${stat("Deal workspaces", state.deals.length)}
+          ${stat("Awaiting review", reviewCount)}${stat("Analysis completed", completedCount)}</div>
+        <section class="panel desk-panel">
+          <div class="desk-toolbar"><h3>Deal register</h3>
+            <div class="desk-filters">
+              <label>Search workspaces<input id="deal-search" type="search" placeholder="Deal or company" /></label>
+              <label>Analysis status<select id="deal-filter"><option value="">All statuses</option>
+                ${stages.map((stage) => `<option value="${escapeHtml(stage)}">${escapeHtml(pretty(stage))}</option>`).join("")}
+              </select></label>
+            </div>
+          </div>
+          <div class="deal-table-scroll"><table class="deal-table">
+            <thead><tr><th scope="col">Workspace / target</th><th scope="col">Transaction</th><th scope="col">Status</th><th scope="col">As of</th><th scope="col">Currency</th></tr></thead>
+            <tbody>${rows}<tr id="empty-deal-filter" hidden><td colspan="5">No workspaces match these filters.</td></tr></tbody>
+          </table></div>
+          <p class="table-count" id="deal-count" role="status">${state.deals.length} workspaces</p>
+        </section>` : empty("◆", "No deals assigned", "Ask a pilot administrator to assign you to a deal workspace.")}`;
+    const dealSearch = pageContent.querySelector("#deal-search");
+    const dealFilter = pageContent.querySelector("#deal-filter");
+    if (dealSearch && dealFilter) {
+      const registerRows = [...pageContent.querySelectorAll("[data-deal-row]")];
+      const refreshRegister = () => {
+        const query = dealSearch.value.trim().toLowerCase();
+        let visible = 0;
+        registerRows.forEach((row, index) => {
+          const deal = state.deals[index];
+          const matchesSearch = [deal.name, deal.target_name, deal.buyer_name]
+            .some((value) => value?.toLowerCase().includes(query));
+          row.hidden = !matchesSearch || Boolean(dealFilter.value && deal.status !== dealFilter.value);
+          if (!row.hidden) visible += 1;
+        });
+        pageContent.querySelector("#empty-deal-filter").hidden = visible !== 0;
+        pageContent.querySelector("#deal-count").textContent = `${visible} of ${registerRows.length} workspaces`;
+      };
+      dealSearch.addEventListener("input", refreshRegister);
+      dealFilter.addEventListener("change", refreshRegister);
+      pageContent.querySelectorAll("[data-deal-id]").forEach((button) => {
+        button.addEventListener("click", () => setDeal(button.dataset.dealId));
+      });
+    }
     document.querySelector("#new-deal")?.addEventListener("click", () => dialog.showModal());
   }
 
@@ -306,17 +342,19 @@
     const run = state.run;
     const financial = run?.financial;
     pageContent.innerHTML = `
-      <div class="page-heading"><div><h2>${escapeHtml(state.deal.target_name)}</h2><p>${escapeHtml(state.deal.transaction_type)} · as of ${escapeHtml(state.deal.as_of_date)}</p></div>${run ? status(run.status) : status("not_started")}</div>
+      <section class="transaction-hero">
+        <div><h2>${escapeHtml(state.deal.target_name)}</h2><p>${escapeHtml(pretty(state.deal.transaction_type))} · ${escapeHtml(state.deal.reporting_currency)} · As of ${escapeHtml(state.deal.as_of_date)}</p>
+          ${state.deal.buyer_name ? `<p class="transaction-buyer">Acquirer · ${escapeHtml(state.deal.buyer_name)}</p>` : ""}</div>
+        <div class="transaction-actions">${run ? status(run.status) : status("not_started")}
+          <button class="button button-primary" data-action="${run?.review_required ? "review" : run?.report_available ? "report" : "analysis"}" type="button">${run?.review_required ? "Open review queue" : run?.report_available ? "Open report" : "Open analysis"}</button>
+        </div>
+      </section>
       <div class="stats">
         ${stat("Documents", run?.document_count ?? "—")}
         ${stat("Findings", run?.finding_count ?? "—")}
         ${stat("Adjusted EBITDA", money(financial?.adjusted_ebitda, financial))}
         ${stat("Largest customer", financial?.largest_customer_percent ? `${financial.largest_customer_percent}%` : "—")}
       </div>
-      <section class="panel">
-        <h3>Decision-support boundary</h3>
-        <p class="muted">This pilot links material findings to evidence and keeps financial arithmetic deterministic. No result is an autonomous investment recommendation.</p>
-      </section>
       ${run ? priorityFindings(run.findings.slice(0, 4)) : empty("◎", "No analysis run yet", "Start the controlled demo analysis to populate evidence-linked findings and financial outputs.", "Open analysis", "analysis")}`;
     bindRouteButtons();
   }
@@ -578,8 +616,8 @@
     const sourceNames = uploaded ? (state.run.source_documents || []).map((item) =>
       `<li>${escapeHtml(item.filename)}</li>`).join("") : "";
     const body = state.run
-      ? `<section class="panel"><div class="page-heading"><div><h2>Run ${escapeHtml(state.run.run_id.slice(-8))}</h2><p>${uploaded ? "Uploaded documents" : "Bundled synthetic data room"}</p></div>${status(state.run.status)}</div>
-          <div class="review-list">
+      ? `<section class="panel analysis-run"><div class="page-heading"><div><h2>Run ${escapeHtml(state.run.run_id.slice(-8))}</h2><p>${uploaded ? "Uploaded documents" : "Bundled synthetic data room"}</p></div>${status(state.run.status)}</div>
+          <div class="review-list run-checks">
             ${progress("VDR ingestion", true, `${state.run.document_count} documents`)}
             ${progress("Hybrid evidence retrieval", true, "Evidence retained with provenance")}
             ${progress("Financial diligence", Boolean(state.run.financial), uploaded ? "Available reported revenue and EBITDA checked" : state.run.financial ? "Calculations complete" : "Unavailable")}
@@ -629,7 +667,7 @@
     const available = config.models.some((model) => model.name === config.name);
     return `<form id="local-model-settings" class="panel">
       <h3>Local answer model</h3>
-      <p>${escapeHtml(config.selected ? `${config.selected} · ${config.reason}` : config.reason)}</p>
+      <p>${escapeHtml(config.selected ? `Selected · ${config.selected}` : config.reason)}</p>
       <label>Model<select name="model">
         ${option("auto", "Auto (recommended)", config.mode === "auto")}
         ${option("off", "Off", config.mode === "off")}
@@ -682,7 +720,9 @@
       <p>Open a question to inspect the retrieved excerpts and source locations.</p>
       ${assistanceEnabled ? "" : '<p class="muted">Answer drafting is awaiting a model provider.</p>'}
       ${results.map((result, index) => `<details>
-        <summary><strong>${escapeHtml(questionWorkstreams[result.workstream])}</strong> · ${escapeHtml(result.text)} · ${result.matches.length} matches · ${result.reused ? "Reused evidence" : "New search"}</summary>
+        <summary class="question-row"><span><strong class="workstream-label">${escapeHtml(questionWorkstreams[result.workstream])}</strong>
+          <span class="question-title">${escapeHtml(result.text)}</span></span>
+          <span class="question-meta">${result.matches.length} matches · ${result.reused ? "Reused evidence" : "New search"}</span></summary>
         ${assistanceEnabled ? `<button type="button" class="button button-secondary" data-question-answer="${index}">Draft cited answer</button>
           <div class="question-answer" aria-live="polite"></div>` : ""}
         ${result.warnings.map((warning) => `<p class="muted">${escapeHtml(warning)}</p>`).join("")}
@@ -696,7 +736,7 @@
     const output = button.nextElementSibling;
     const path = `/pilot/deals/${state.deal.deal_id}/runs/${state.run.run_id}/questions/${button.dataset.questionAnswer}/answer`;
     button.disabled = true;
-    output.textContent = "Drafting answer…";
+    output.innerHTML = '<p class="draft-progress"><span class="spinner" aria-hidden="true"></span>Preparing cited answer… <small>The first draft can take longer while the local model loads.</small></p>';
     try {
       const answer = await api(path, { method: "POST" });
       const label = { answered: "Draft answer", conflicting: "Conflicting evidence", insufficient: "Insufficient evidence" }[answer.status];
