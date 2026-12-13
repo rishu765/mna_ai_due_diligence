@@ -1,0 +1,8 @@
+[
+  {
+    "name": "qwen3.5:4b",
+    "digest": "d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04",
+    "minimum_ram_mib": 4000,
+    "qualification": "15 of 16 on the DealLens local pilot qualification, with human review"
+  }
+]

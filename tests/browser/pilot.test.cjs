@@ -138,7 +138,15 @@ test("a reviewer can preview and publish deal-specific rule versions", { timeout
 
 test("uploaded evidence feeds analysis and three decisions release the report", { timeout: 60_000 }, async (t) => {
   const page = await openNewDeal(t);
-  await page.route("**/assistance", (route) => route.fulfill({ json: { configured: true } }));
+  let preference = { mode: "auto", name: "" };
+  await page.route("**/assistance", (route) => {
+    if (route.request().method() === "PUT") preference = route.request().postDataJSON();
+    return route.fulfill({ json: {
+      configured: true,
+      local: { ...preference, selected: "local:test", reason: "Qualified test model.",
+        models: [{ name: "local:test" }] },
+    } });
+  });
   await page.route("**/questions/*/answer", (route) => route.fulfill({ json: {
     status: "answered",
     points: [{
@@ -169,6 +177,10 @@ test("uploaded evidence feeds analysis and three decisions release the report", 
   await page.getByText("2 of 2 documents indexed.", { exact: true }).waitFor();
 
   await nav(page, "analysis").click();
+  const modelSettings = page.locator("#local-model-settings");
+  await modelSettings.getByLabel("Model").selectOption("manual|local:test");
+  await modelSettings.getByRole("button", { name: "Save model preference" }).click();
+  await modelSettings.getByRole("button", { name: "Save model preference" }).waitFor();
   await button(page, "Run analysis").click();
   await page.getByRole("alert").getByText("Add at least one diligence question.").waitFor();
   await page.getByLabel("Financial questions").fill("What is FY2025 EBITDA?");
@@ -178,6 +190,7 @@ test("uploaded evidence feeds analysis and three decisions release the report", 
   await heading(page, "Evidence by question").waitFor();
   await page.reload();
   await heading(page, "Evidence by question").waitFor();
+  assert.equal(await modelSettings.getByLabel("Model").inputValue(), "manual|local:test");
   const legalQuestion = page.locator("#question-evidence details").filter({
     hasText: "Does Spruce Shops require consent?",
   });

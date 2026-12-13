@@ -17,6 +17,7 @@ from ma_due_diligence.persistence import (
 from ma_due_diligence.security import http_security_policy_from_environment
 from ma_due_diligence.security.service import PilotAuthService
 
+from .local_models import LocalModels
 from .model_assistance import StructuredModel
 from .pilot_ai import controlled_ai_from_environment
 from .pilot_app import PilotApiContext, create_pilot_app
@@ -65,6 +66,7 @@ class PilotApplicationRuntime:
                 self.ai,
                 http_security_policy_from_environment(),
                 model_assistance=model_assistance,
+                local_models=LocalModels.from_environment(self.data_directory),
             )
         )
         self._bootstrap_administrator()
