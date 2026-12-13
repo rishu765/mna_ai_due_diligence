@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -118,7 +119,7 @@ class ModelPreference(BaseModel):
 
 
 def available_ram_mib() -> int | None:
-    if os.name == "nt":
+    if sys.platform == "win32":
         data = (ctypes.c_ulonglong * 8)()
         data[0] = ctypes.sizeof(data)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(data)):
