@@ -90,6 +90,7 @@ def _setup(
         deal_id=deal.deal_id,
         user_id=member.user_id,
         role=role,
+        can_export=role is DealRole.REVIEWER,
     )
     runs = PilotRunService(database, WorkflowApplication(build_workflow()))
     ai = ControlledAiDraftService(
@@ -124,6 +125,15 @@ def _setup(
 
 def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def _admin_headers(client: TestClient) -> dict[str, str]:
+    login = client.post(
+        "/pilot/auth/login",
+        json={"email": "admin@example.com", "password": "admin password long enough"},
+    )
+    login.raise_for_status()
+    return _headers(str(login.json()["access_token"]))
 
 
 def _information_decisions(
@@ -187,6 +197,22 @@ def test_local_picker_answer_and_rules_keep_their_review_boundaries(
     path = "/pilot/deals/deal-a"
     headers = _headers(token)
     assert client.put(f"{path}/assistance", json={"mode": "off"}).status_code == 401
+    assert client.get(f"{path}/assistance", headers=headers).json()["configured"] is False
+    policy = f"{path}/model-policy"
+    admin = _admin_headers(client)
+    approval = {"models": [{"name": "local:test", "digest": digest}]}
+    assert client.put(policy, headers=headers, json=approval).status_code == 403
+    assert (
+        client.put(
+            policy, headers=admin, json={"models": [{"name": "local:test", "digest": "f" * 64}]}
+        ).status_code
+        == 422
+    )
+    assert client.put(policy, headers=admin, json=approval).json()["approved"] == approval["models"]
+    other = database.get_deal("deal-a")
+    assert other is not None
+    database.create_deal(replace(other, deal_id="deal-b"))
+    assert client.get("/pilot/deals/deal-b/assistance", headers=admin).json()["configured"] is False
     assert (
         client.put(
             f"{path}/assistance",
@@ -252,6 +278,10 @@ def test_local_picker_answer_and_rules_keep_their_review_boundaries(
     adapter.online = False
     assert client.post(endpoint, headers=headers).status_code == 503
     assert client.get(f"{path}/runs/{run['run_id']}", headers=headers).status_code == 200
+    adapter.online = True
+    assert client.put(policy, headers=admin, json={"models": []}).status_code == 200
+    assert client.post(endpoint, headers=headers).status_code == 503
+    assert adapter.answer_calls == 3
 
 
 class FakeStructuredModel:
@@ -264,61 +294,22 @@ class FakeStructuredModel:
         return self.output
 
 
-def test_question_answer_validates_only_the_selected_questions_sources(tmp_path: Path) -> None:
+def test_question_answer_has_no_unapproved_provider_fallback(tmp_path: Path) -> None:
     model = FakeStructuredModel()
-    client, token, database = _setup(tmp_path, DealRole.REVIEWER, model_assistance=model)
+    client, token, _ = _setup(tmp_path, DealRole.REVIEWER, model_assistance=model)
     headers = _headers(token)
     path = "/pilot/deals/deal-a"
-    assert client.get(f"{path}/assistance", headers=headers).json() == {"configured": True}
+    assert client.get(f"{path}/assistance", headers=headers).json() == {"configured": False}
     run = client.post(
         f"{path}/runs",
         headers=headers,
         json={
-            "questions": [
-                {"workstream": "legal_contractual", "text": "change of control consent"},
-                {"workstream": "operational", "text": "🐙"},
-            ]
+            "questions": [{"workstream": "legal_contractual", "text": "change of control consent"}]
         },
     ).json()
+    assert run["question_results"][0]["matches"]
     base = f"{path}/runs/{run['run_id']}/questions"
-    assert client.post(f"{base}/1/answer", headers=headers).json() == {
-        "status": "insufficient",
-        "points": [],
-    }
-    assert not model.calls
-    source = run["question_results"][0]["matches"][0]
-    quote = source["excerpt"][:70].strip()
-    model.output = {
-        "status": "answered",
-        "points": [
-            {
-                "text": "A source discusses change of control.",
-                "citations": [{"source_id": "S1", "quote": quote}],
-            }
-        ],
-    }
-    answer = client.post(f"{base}/0/answer", headers=headers)
-    assert answer.status_code == 200, answer.text
-    assert answer.json()["points"][0]["citations"] == [
-        {
-            "source_id": "S1",
-            "quote": quote,
-            "filename": source["filename"],
-            "locator": source["locator"],
-        }
-    ]
-    assert model.calls[-1].context["question"] == "change of control consent"
-    assert model.calls[-1].task == "question_answer"
-    model.output = {
-        "status": "answered",
-        "points": [
-            {
-                "text": "Forged citation.",
-                "citations": [{"source_id": "S1", "quote": "No such passage exists."}],
-            }
-        ],
-    }
-    assert client.post(f"{base}/0/answer", headers=headers).status_code == 502
+    assert client.post(f"{base}/0/answer", headers=headers).status_code == 503
     assert client.post(f"{base}/-1/answer", headers=headers).status_code == 404
     assert (
         client.post(
@@ -326,7 +317,7 @@ def test_question_answer_validates_only_the_selected_questions_sources(tmp_path:
         ).status_code
         == 404
     )
-    assert database.list_review_events("deal-a", run["run_id"]) == ()
+    assert not model.calls
 
 
 def test_model_rule_changes_are_validated_drafts_until_explicitly_published(tmp_path: Path) -> None:
@@ -511,7 +502,7 @@ def test_packaged_ui_is_served_with_accessible_sign_in(tmp_path: Path) -> None:
     assert "Evidence ID" in script.text
     assert "evidenceLocator" in script.text
     assert "/runs/latest" in script.text
-    assert "Restoring the latest persisted run" in script.text
+    assert "Opening workspace" in script.text
     assert styles.status_code == 200
 
 
@@ -1278,6 +1269,37 @@ def test_released_report_and_workbook_exports_match_application_state(tmp_path: 
     assert [event.action for event in audit[-2:]] == ["report_exported", "workbook_exported"]
     assert audit[-1].detail["sha256"] == workbook_response.headers["x-export-sha256"]
     assert "content" not in audit[-1].detail
+
+    deal_path = "/pilot/deals/deal-a"
+    run_path = f"{deal_path}/runs/{paused['run_id']}"
+    admin = _admin_headers(client)
+    assert (
+        client.put(
+            f"{deal_path}/memberships",
+            headers=admin,
+            json={"email": "member@example.com", "role": "viewer", "can_export": False},
+        ).status_code
+        == 200
+    )
+    assert client.get(f"{run_path}/report", headers=headers).status_code == 200
+    assert (
+        client.post(f"{deal_path}/runs", headers=headers, json=_DEMO_QUESTIONS).status_code == 404
+    )
+    for suffix in ("report.pdf", "workbook.xlsx"):
+        assert client.get(f"{run_path}/exports/{suffix}", headers=headers).status_code == 403
+    assert (
+        client.put(
+            f"{deal_path}/memberships",
+            headers=admin,
+            json={"user_id": "user-member", "role": "viewer", "can_export": True},
+        ).status_code
+        == 200
+    )
+    assert client.get(f"{run_path}/exports/report.pdf", headers=headers).status_code == 200
+    assert client.delete(f"{deal_path}/memberships/user-member", headers=admin).status_code == 204
+    assert client.get(f"{deal_path}/permissions", headers=headers).status_code == 404
+    assert client.get(f"{run_path}/report", headers=headers).status_code == 404
+    assert client.get(f"{run_path}/exports/report.pdf", headers=headers).status_code == 404
 
 
 def test_exports_fail_closed_before_release_and_across_deals(tmp_path: Path) -> None:

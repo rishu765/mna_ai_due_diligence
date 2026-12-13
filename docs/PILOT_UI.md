@@ -182,3 +182,13 @@ For the evaluated local pilot, point `MADD_LOCAL_MODEL_MANIFEST` at `deploy/qual
 | `qualification` | Short reference to the evaluation which approved this build |
 
 Auto uses the first matching installed build that fits available memory. The first answer request loads a cold model and drafts the answer in one call. It can take up to four minutes. Ollama keeps the model loaded for five minutes after a successful request. **Choose model** selects a compatible build for the signed-in user and persists across restarts. **Off** turns off local answer drafting for that user. An unavailable manually selected build stays selected as the preference. The user can choose another build or switch to Auto. An answer draft shows the exact build and the selected source passages. These drafts do not publish a rule, approve a finding, or change the report.
+
+## Local question model approval per deal
+
+An administrator approves exact model names and digests in **Overview → Workspace access and
+approved models**. The server accepts only qualified builds from the deployment manifest. Auto and
+manual selection both require a match on the deal list, the manifest, and the build installed in
+Ollama. Removing approval blocks subsequent answer requests. Missing approvals disable drafting by
+default, including for pre-existing deals, without hiding retrieved excerpts or using another provider.
+These approvals apply to local answers to diligence questions. Review-rationale drafting remains
+subject to its separate provider policy.

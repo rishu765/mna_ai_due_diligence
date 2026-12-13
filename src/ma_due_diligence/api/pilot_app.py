@@ -80,6 +80,7 @@ from .pilot_schemas import (
     AssignDealRoleRequest,
     CreatePilotDealRequest,
     DealMembershipResponse,
+    DealModelPolicyRequest,
     EquityScenarioRequest,
     EquitySearchRequest,
     PilotDealResponse,
@@ -219,6 +220,45 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
     def me(authenticated: Annotated[AuthPrincipal, Depends(principal)]) -> dict[str, object]:
         return asdict(authenticated)
 
+    def require_deal_admin(deal_id: str, actor: AuthPrincipal) -> None:
+        if not actor.is_pilot_admin:
+            raise HTTPException(
+                status_code=403, detail="pilot administrator permission is required"
+            )
+        if context.database.get_deal(deal_id) is None:
+            raise HTTPException(status_code=404, detail="deal not found")
+
+    def deal_permissions(deal_id: str, actor: AuthPrincipal, permission: Permission) -> bool:
+        try:
+            context.auth.require_permission(actor, deal_id, permission)
+        except AuthorizationError:
+            return False
+        return True
+
+    def require_export(deal_id: str, actor: AuthPrincipal) -> None:
+        context.auth.require_permission(actor, deal_id, Permission.DEAL_READ)
+        if not deal_permissions(deal_id, actor, Permission.REPORT_EXPORT):
+            raise HTTPException(
+                status_code=403, detail="export permission is required for this deal"
+            )
+
+    @app.get("/pilot/deals/{deal_id}/permissions")
+    def get_deal_permissions(
+        deal_id: str, actor: Annotated[AuthPrincipal, Depends(principal)]
+    ) -> dict[str, bool]:
+        try:
+            context.auth.require_permission(actor, deal_id, Permission.DEAL_READ)
+        except AuthorizationError as error:
+            raise HTTPException(status_code=404, detail="deal not found") from error
+        if context.database.get_deal(deal_id) is None:
+            raise HTTPException(status_code=404, detail="deal not found")
+        return {
+            "can_export": deal_permissions(deal_id, actor, Permission.REPORT_EXPORT),
+            "can_analyze": deal_permissions(deal_id, actor, Permission.ANALYSIS_RUN),
+            "can_upload": deal_permissions(deal_id, actor, Permission.DOCUMENT_WRITE),
+            "can_review": deal_permissions(deal_id, actor, Permission.REVIEW_DECIDE),
+        }
+
     @app.get("/pilot/deals", response_model=list[PilotDealResponse])
     def list_deals(
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
@@ -317,7 +357,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
     ) -> PlainTextResponse:
         try:
-            context.auth.require_permission(authenticated, deal_id, Permission.ANALYSIS_RUN)
+            require_export(deal_id, authenticated)
             brief = EquityResearchService(context.database).brief(deal_id)
         except (AuthorizationError, KeyError) as error:
             raise HTTPException(status_code=404, detail="workspace not found") from error
@@ -403,15 +443,71 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             raise HTTPException(status_code=503, detail="Model assistance is awaiting a provider.")
         return context.model_assistance
 
+    def model_policy(deal_id: str) -> dict[str, object]:
+        approved = context.database.approved_models(deal_id)
+        qualified = () if context.local_models is None else context.local_models.qualified
+        return {
+            "approved": [{"name": name, "digest": digest} for name, digest in sorted(approved)],
+            "qualified": [{"name": row.name, "digest": row.digest} for row in qualified],
+        }
+
+    @app.get("/pilot/deals/{deal_id}/model-policy")
+    def get_model_policy(
+        deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
+    ) -> dict[str, object]:
+        require_deal_admin(deal_id, authenticated)
+        rule_workspace(deal_id, authenticated)
+        return model_policy(deal_id)
+
+    @app.put("/pilot/deals/{deal_id}/model-policy")
+    def set_model_policy(
+        deal_id: str,
+        payload: DealModelPolicyRequest,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> dict[str, object]:
+        require_deal_admin(deal_id, authenticated)
+        rule_workspace(deal_id, authenticated)
+        qualified = () if context.local_models is None else context.local_models.qualified
+        requested = frozenset((row.name, row.digest) for row in payload.models)
+        if len(requested) != len(payload.models):
+            raise HTTPException(
+                status_code=422, detail="each model build can be approved only once"
+            )
+        if not requested.issubset({(row.name, row.digest) for row in qualified}):
+            raise HTTPException(status_code=422, detail="approve only qualified model builds")
+        context.database.set_approved_models(
+            deal_id,
+            requested,
+            PilotAuditEvent(
+                event_id=f"audit-{uuid4().hex}",
+                deal_id=deal_id,
+                actor_id=authenticated.user_id,
+                action="deal_models.updated",
+                object_type="deal",
+                object_id=deal_id,
+                detail={
+                    "models": [
+                        {"name": name, "digest": digest} for name, digest in sorted(requested)
+                    ]
+                },
+                occurred_at=datetime.now(UTC),
+            ),
+        )
+        return model_policy(deal_id)
+
     @app.get("/pilot/deals/{deal_id}/assistance")
     def get_assistance_status(
         deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
     ) -> dict[str, object]:
         rule_workspace(deal_id, authenticated)
+        if not deal_permissions(deal_id, authenticated, Permission.FINDING_DRAFT):
+            return {"configured": False}
         if context.local_models is not None:
-            model, settings = context.local_models.resolve(authenticated.user_id)
+            model, settings = context.local_models.resolve(
+                authenticated.user_id, context.database.approved_models(deal_id)
+            )
             return {"configured": model is not None, "local": settings}
-        return {"configured": context.model_assistance is not None}
+        return {"configured": False}
 
     @app.put("/pilot/deals/{deal_id}/assistance")
     def set_assistance_preference(
@@ -420,13 +516,25 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
     ) -> dict[str, object]:
         rule_workspace(deal_id, authenticated)
+        if not deal_permissions(deal_id, authenticated, Permission.FINDING_DRAFT):
+            raise HTTPException(status_code=403, detail="analysis permission is required")
         if context.local_models is None:
             raise HTTPException(status_code=503, detail="Local model settings are unavailable.")
+        approved = context.database.approved_models(deal_id)
+        if preference.mode == "manual" and not any(
+            row.name == preference.name and (row.name, row.digest) in approved
+            for row in context.local_models.qualified
+        ):
+            raise HTTPException(
+                status_code=422, detail="the model build is not approved for this deal"
+            )
         try:
             context.local_models.save(authenticated.user_id, preference)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-        model, settings = context.local_models.resolve(authenticated.user_id)
+        model, settings = context.local_models.resolve(
+            authenticated.user_id, context.database.approved_models(deal_id)
+        )
         return {"configured": model is not None, "local": settings}
 
     @app.post("/pilot/deals/{deal_id}/runs/{run_id}/questions/{question_index}/answer")
@@ -437,6 +545,8 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
     ) -> dict[str, object]:
         rule_workspace(deal_id, authenticated)
+        if not deal_permissions(deal_id, authenticated, Permission.FINDING_DRAFT):
+            raise HTTPException(status_code=403, detail="analysis permission is required")
         try:
             state = _runs_or_503(context).state(deal_id=deal_id, run_id=run_id)
         except KeyError as error:
@@ -447,8 +557,12 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         try:
             names = {item.document_id: item.filename for item in state.get("documents", ())}
             if context.local_models is None:
-                return draft_question_answer(available_model(), questions[question_index], names)
-            model, settings = context.local_models.resolve(authenticated.user_id)
+                raise HTTPException(
+                    status_code=503, detail="No approved local model runtime is configured."
+                )
+            model, settings = context.local_models.resolve(
+                authenticated.user_id, context.database.approved_models(deal_id)
+            )
             if model is None:
                 raise HTTPException(status_code=503, detail=settings["reason"])
             draft = draft_question_answer(
@@ -590,22 +704,59 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         payload: AssignDealRoleRequest,
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
     ) -> dict[str, object]:
+        require_deal_admin(deal_id, authenticated)
+        if (payload.user_id is None) == (payload.email is None):
+            raise HTTPException(status_code=422, detail="supply one user ID or email address")
+        user = (
+            context.database.get_user(payload.user_id)
+            if payload.user_id is not None
+            else context.database.get_user_by_email(payload.email or "")
+        )
+        if user is None:
+            raise HTTPException(status_code=404, detail="user not found")
+        membership = context.auth.assign_deal_role(
+            actor=authenticated,
+            deal_id=deal_id,
+            user_id=user.user_id,
+            role=payload.role,
+            can_export=payload.can_export,
+        )
+        return {**asdict(membership), "email": user.email}
+
+    @app.get("/pilot/deals/{deal_id}/memberships", response_model=list[DealMembershipResponse])
+    def list_deal_members(
+        deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
+    ) -> list[dict[str, object]]:
+        require_deal_admin(deal_id, authenticated)
+        return [
+            {**asdict(member), "email": user.email}
+            for member in context.database.list_deal_memberships(deal_id)
+            if (user := context.database.get_user(member.user_id)) is not None
+        ]
+
+    @app.delete("/pilot/deals/{deal_id}/memberships/{user_id}", status_code=204)
+    def remove_deal_member(
+        deal_id: str, user_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
+    ) -> Response:
+        require_deal_admin(deal_id, authenticated)
         try:
-            membership = context.auth.assign_deal_role(
-                actor=authenticated,
-                deal_id=deal_id,
-                user_id=payload.user_id,
-                role=payload.role,
+            context.database.revoke_deal_membership(
+                deal_id,
+                user_id,
+                PilotAuditEvent(
+                    event_id=f"audit-{uuid4().hex}",
+                    deal_id=deal_id,
+                    actor_id=authenticated.user_id,
+                    action="deal_member.revoked",
+                    object_type="membership",
+                    object_id=user_id,
+                    detail={},
+                    occurred_at=datetime.now(UTC),
+                ),
             )
-        except AuthorizationError as error:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="access denied"
-            ) from error
         except KeyError as error:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="resource not found"
-            ) from error
-        return asdict(membership)
+            raise HTTPException(status_code=404, detail="membership not found") from error
+        return Response(status_code=204)
 
     @app.get(
         "/pilot/deals/{deal_id}/documents",
@@ -937,7 +1088,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
     ) -> Response:
         runs = _runs_or_503(context)
         try:
-            context.auth.require_permission(authenticated, deal_id, Permission.DEAL_READ)
+            require_export(deal_id, authenticated)
             deal = context.database.get_deal(deal_id)
             if deal is None:
                 raise KeyError(f"deal not found: {deal_id}")
@@ -966,7 +1117,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
     ) -> Response:
         runs = _runs_or_503(context)
         try:
-            context.auth.require_permission(authenticated, deal_id, Permission.DEAL_READ)
+            require_export(deal_id, authenticated)
             deal = context.database.get_deal(deal_id)
             if deal is None:
                 raise KeyError(f"deal not found: {deal_id}")

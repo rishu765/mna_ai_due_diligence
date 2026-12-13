@@ -157,6 +157,18 @@ def test_equity_api_enforces_workspace_access_and_audits_export(tmp_path: Path) 
         },
     )
     assert wrong_currency.status_code == 422
+    assert (
+        client.get("/pilot/deals/equity-a/equity-research/export.md", headers=headers).status_code
+        == 403
+    )
+    auth.assign_deal_role(
+        actor=admin_principal,
+        deal_id="equity-a",
+        user_id=analyst.user_id,
+        role=DealRole.ANALYST,
+        can_export=True,
+        occurred_at=_NOW,
+    )
     export = client.get("/pilot/deals/equity-a/equity-research/export.md", headers=headers)
     assert export.status_code == 200
     assert "not a verified research report" in export.text

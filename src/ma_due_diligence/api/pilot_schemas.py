@@ -117,8 +117,10 @@ class EquityScenarioRequest(BaseModel):
 class AssignDealRoleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    user_id: str = Field(min_length=1, max_length=160)
+    user_id: str | None = Field(default=None, min_length=1, max_length=160)
+    email: str | None = Field(default=None, min_length=3, max_length=254)
     role: DealRole
+    can_export: bool = False
 
 
 class DealMembershipResponse(BaseModel):
@@ -127,6 +129,21 @@ class DealMembershipResponse(BaseModel):
     role: DealRole
     assigned_by: str
     assigned_at: datetime
+    can_export: bool
+    email: str
+
+
+class ApprovedModelBuild(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=160)
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class DealModelPolicyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    models: list[ApprovedModelBuild] = Field(max_length=32)
 
 
 class PilotDocumentIssueResponse(BaseModel):
