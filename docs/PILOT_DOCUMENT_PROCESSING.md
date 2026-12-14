@@ -94,6 +94,14 @@ Upload bodies contain one raw file. Required headers are `X-Filename`, `X-Upload
 `Content-Type`, and the bearer authorization header. The server does not rely on UI visibility for
 authorization.
 
+## Scratch storage during uploaded analysis
+
+Uploaded analysis decrypts and stages one original at a time, then removes its temporary copy
+before loading the next file. The corpus retains parsed content, source locators, and stable upload
+IDs. The scratch volume must accommodate the largest individual file and any parser overhead.
+If temporary space is exhausted, the run stops with a capacity message and can be retried from
+the encrypted originals.
+
 ## Known limitations and next controls
 
 - The local content screen is deliberately bounded; approved enterprise malware scanning is still a

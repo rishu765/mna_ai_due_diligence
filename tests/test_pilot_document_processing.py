@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 from contextlib import suppress
 from datetime import UTC, date, datetime
@@ -89,6 +90,55 @@ def test_valid_csv_is_scanned_encrypted_parsed_and_indexed(tmp_path: Path) -> No
         "document_stored",
         "document_processing_completed",
     ]
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_analysis_stages_at_most_one_original_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exhausted: bool
+) -> None:
+    _, processor = _services(tmp_path)
+    records = [
+        processor.process_upload(
+            deal_id="deal-a",
+            encoded_filename=f"document_{index}.txt",
+            content_type="text/plain",
+            content=f"Operational evidence for document {index}.".encode(),
+            actor_id="user-analyst",
+            batch_id="batch-capacity",
+        )
+        for index in range(2)
+    ]
+    originals: list[Path] = []
+    write_bytes = Path.write_bytes
+
+    def limited_scratch(path: Path, data: bytes) -> int:
+        # Simulate a volume that has room for one original, even after a partial write.
+        if any(previous.exists() for previous in originals):
+            raise OSError(errno.ENOSPC, "scratch full")
+        originals.append(path)
+        if exhausted and len(originals) == 2:
+            write_bytes(path, data[:1])
+            raise OSError(errno.ENOSPC, "scratch full")
+        return write_bytes(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", limited_scratch)
+        if exhausted:
+            with pytest.raises(ValueError, match="Temporary analysis storage is full"):
+                processor.load_analysis_corpus(deal_id="deal-a", run_id="first-attempt")
+        else:
+            corpus = processor.load_analysis_corpus(deal_id="deal-a", run_id="first-attempt")
+            assert {chunk.document_id for chunk in corpus.chunks} == {
+                record.document_id for record in records
+            }
+    assert len(originals) == 2
+    assert not any(path.parent.exists() for path in originals)
+
+    if exhausted:
+        retry = processor.load_analysis_corpus(deal_id="deal-a", run_id="retry")
+        assert {item.document.document_id for item in retry.documents} == {
+            record.document_id for record in records
+        }
 
 
 def test_parse_failure_is_persisted_without_discarding_document(tmp_path: Path) -> None:
