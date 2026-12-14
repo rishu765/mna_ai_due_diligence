@@ -430,8 +430,8 @@ class WorkflowNodes:
                 for item in response["decisions"]
             )
             if not decisions and (
-                "rerun_baseline" not in state
-                or state["review_request"].conflict_ids
+                state["review_request"].conflict_ids
+                or state["review_request"].missing_item_ids
                 or any(
                     item.finding.finding_id not in state.get("carried_approvals", {})
                     for item in state["specialist_result"].findings

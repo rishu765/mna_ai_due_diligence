@@ -31,6 +31,10 @@ _CONDITIONAL = re.compile(
 )
 _NON_EXECUTED = re.compile(r"\b(?:draft|unsigned|unexecuted|template)\b", re.IGNORECASE)
 _YEAR = re.compile(r"\bFY\s*(20\d{2})\b", re.IGNORECASE)
+_FISCAL_LABEL = re.compile(
+    r"\b(?:Q([1-4])\s+FY\s*(20\d{2})|FY\s*(20\d{2})(?:\s+Q([1-4]))?)\b",
+    re.IGNORECASE,
+)
 _METRIC = re.compile(r"\b(?:ebitda|revenue|net debt)\b", re.IGNORECASE)
 _BASIS = re.compile(r"\b(?:reported|adjusted|forecast|budgeted|actual)\b", re.IGNORECASE)
 _FIGURE = re.compile(
@@ -63,6 +67,45 @@ def supports_consent_event(passage: str, filename: str) -> bool:
         and not _CONDITIONAL.search(passage)
         and not _NON_EXECUTED.search(f"{filename.replace('_', ' ')} {passage}")
     )
+
+
+def matches_requested_fiscal_period(question: str, quote: str, filename: str) -> bool:
+    """Exclude a known competing fiscal period. Passage labels take priority over file labels."""
+    asked = _fiscal_periods(question)
+    if len(asked) != 1:
+        return True
+    year, quarter = next(iter(asked))
+    observed = _fiscal_periods(quote) or _fiscal_periods(filename)
+    return not observed or any(
+        observed_year == year
+        and (not quarter or not observed_quarter or quarter == observed_quarter)
+        for observed_year, observed_quarter in observed
+    )
+
+
+def _fiscal_periods(text: str) -> set[tuple[str, str]]:
+    return {
+        (year_after or year_before, quarter_before or quarter_after)
+        for quarter_before, year_after, year_before, quarter_after in _FISCAL_LABEL.findall(
+            text.replace("_", " ").replace("-", " ")
+        )
+    }
+
+
+def missing_evidence_reason(question: str) -> str:
+    """Describe which supporting record would help without asserting it is absent from the deal."""
+    query = question.casefold()
+    if re.search(r"\bworking[ -]capital\b", query) and "peg" in query:
+        return (
+            "The retrieved passages do not establish the agreed working-capital peg. "
+            "Look for the approved definition and peg schedule with supporting monthly balances."
+        )
+    if re.search(r"\bincident[ -]response\b", query) and "roster" in query:
+        return (
+            "The retrieved passages do not establish the incident-response assignments. "
+            "Look for the approved staffing roster or operational handover plan."
+        )
+    return "The retrieved passages do not directly establish the requested facts."
 
 
 def amendment_pair(

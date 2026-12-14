@@ -1512,10 +1512,11 @@
       .filter((conflict) => state.run.review_conflict_ids.includes(conflict.conflict_id))
       .map((conflict) => `<article class="review-decision" data-conflict-id="${escapeHtml(conflict.conflict_id)}"><div class="review-decision-heading"><div><span class="severity">Conflict</span><h3>${escapeHtml(conflict.topic)}</h3></div><small>${escapeHtml(conflict.conflict_id)} · ${conflict.observation_fact_ids.length} source claims</small></div><div class="review-fields"><label>Preferred source<select class="review-source" required><option value="">Choose the controlling source</option>${conflict.observation_fact_ids.map((sourceId) => `<option value="${escapeHtml(sourceId)}">${escapeHtml(sourceId)}</option>`).join("")}</select></label></div><label>Resolution rationale<textarea class="review-rationale" rows="2" maxlength="2000" placeholder="Explain why this source should control final presentation." required></textarea></label></article>`).join("");
     const history = reviewHistory(state.reviewHistory.events);
-    if (required && state.run.rerun && !pendingFindings(state.run).length && !state.run.review_conflict_ids.length && !state.run.review_information_items.length) {
-      const removed = state.run.rerun.finding_changes.filter((finding) => finding.change === "removed");
-      pageContent.innerHTML = `<div class="page-heading"><div><h2>Confirm rerun scope</h2>
-        <p>Review the updated scope and remaining information gaps before releasing this run.</p></div></div>
+    if (required && !pendingFindings(state.run).length && !state.run.review_conflict_ids.length && !state.run.review_information_items.length) {
+      const rerun = state.run.rerun;
+      const removed = rerun?.finding_changes.filter((finding) => finding.change === "removed") ?? [];
+      pageContent.innerHTML = `<div class="page-heading"><div><h2>${rerun ? "Confirm rerun scope" : "Review analysis scope"}</h2>
+        <p>${rerun ? "Review the updated scope and remaining information gaps before releasing this run." : "There are no item-level decisions for this run. Review the document coverage and evidence limits before releasing it."}</p></div></div>
         ${carriedReview(state.run)}
         <section class="panel"><ul>${state.run.review_reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("")}</ul>
         ${removed.length ? `<h3>Findings outside the current scope</h3><ul>${removed.map((finding) => `<li>${escapeHtml(finding.title)}</li>`).join("")}</ul>` : ""}
