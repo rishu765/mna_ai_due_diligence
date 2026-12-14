@@ -592,7 +592,15 @@ class PilotDatabase:
             ).fetchall()
         return tuple(_deal_from_row(row, self._fields) for row in rows)
 
-    def create_user(self, user: PilotUser) -> None:
+    def create_user(
+        self,
+        user: PilotUser,
+        *,
+        membership: DealMembership | None = None,
+        event: PilotAuditEvent | None = None,
+    ) -> None:
+        if membership is not None and membership.user_id != user.user_id:
+            raise ValueError("Membership must belong to the new user.")
         try:
             with self._connection() as connection:
                 connection.execute(
@@ -613,6 +621,10 @@ class PilotDatabase:
                         user.updated_at.isoformat(),
                     ),
                 )
+                if membership is not None:
+                    _assign_membership(connection, membership)
+                if event is not None:
+                    _append_audit_event(connection, self._fields, event)
         except sqlite3.IntegrityError as error:
             raise PersistenceConflictError(f"user or email already exists: {user.email}") from error
 
@@ -678,26 +690,7 @@ class PilotDatabase:
     ) -> None:
         try:
             with self._connection() as connection:
-                connection.execute(
-                    """
-                    INSERT INTO pilot_deal_memberships (
-                        deal_id, user_id, role, assigned_by, assigned_at, can_export
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(deal_id, user_id) DO UPDATE SET
-                        role = excluded.role,
-                        can_export = excluded.can_export,
-                        assigned_by = excluded.assigned_by,
-                        assigned_at = excluded.assigned_at
-                    """,
-                    (
-                        membership.deal_id,
-                        membership.user_id,
-                        membership.role.value,
-                        membership.assigned_by,
-                        membership.assigned_at.isoformat(),
-                        int(membership.can_export),
-                    ),
-                )
+                _assign_membership(connection, membership)
                 if event is not None:
                     _append_audit_event(connection, self._fields, event)
         except sqlite3.IntegrityError as error:
@@ -1472,6 +1465,29 @@ def _upsert_review_policy(
             allow_information_exceptions = excluded.allow_information_exceptions
         """,
         (deal_id, policy.layout, policy.allow_information_exceptions),
+    )
+
+
+def _assign_membership(connection: sqlite3.Connection, membership: DealMembership) -> None:
+    connection.execute(
+        """
+        INSERT INTO pilot_deal_memberships (
+            deal_id, user_id, role, assigned_by, assigned_at, can_export
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(deal_id, user_id) DO UPDATE SET
+            role = excluded.role,
+            can_export = excluded.can_export,
+            assigned_by = excluded.assigned_by,
+            assigned_at = excluded.assigned_at
+        """,
+        (
+            membership.deal_id,
+            membership.user_id,
+            membership.role.value,
+            membership.assigned_by,
+            membership.assigned_at.isoformat(),
+            int(membership.can_export),
+        ),
     )
 
 

@@ -63,6 +63,8 @@ class PilotAuthService:
         is_pilot_admin: bool = False,
         user_id: str | None = None,
         occurred_at: datetime | None = None,
+        membership: DealMembership | None = None,
+        event: PilotAuditEvent | None = None,
     ) -> PilotUser:
         timestamp = occurred_at or datetime.now(UTC)
         user = PilotUser(
@@ -75,8 +77,47 @@ class PilotAuthService:
             created_at=timestamp,
             updated_at=timestamp,
         )
-        self._database.create_user(user)
+        self._database.create_user(user, membership=membership, event=event)
         return user
+
+    def provision_deal_member(
+        self,
+        *,
+        actor: AuthPrincipal,
+        deal_id: str,
+        email: str,
+        display_name: str,
+        role: DealRole,
+        can_export: bool,
+    ) -> tuple[PilotUser, str]:
+        if not actor.is_pilot_admin:
+            raise AuthorizationError("pilot administrator permission is required")
+        if self._database.get_deal(deal_id) is None:
+            raise KeyError(f"deal not found: {deal_id}")
+        now = datetime.now(UTC)
+        user_id = f"user-{uuid4().hex}"
+        password = secrets.token_urlsafe(24)
+        membership = DealMembership(deal_id, user_id, role, actor.user_id, now, can_export)
+        event = PilotAuditEvent(
+            event_id=f"audit-{uuid4().hex}",
+            deal_id=deal_id,
+            actor_id=actor.user_id,
+            action="deal_member.provisioned",
+            object_type="membership",
+            object_id=user_id,
+            detail={"role": role.value, "can_export": can_export},
+            occurred_at=now,
+        )
+        user = self.provision_user(
+            email=email,
+            display_name=display_name,
+            password=password,
+            user_id=user_id,
+            occurred_at=now,
+            membership=membership,
+            event=event,
+        )
+        return user, password
 
     def login(
         self,

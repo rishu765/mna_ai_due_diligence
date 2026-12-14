@@ -176,6 +176,13 @@ def _exercise(client: TestClient, runtime: PilotApplicationRuntime) -> None:
         analyst,
     )
     first = run()
+    brief_path = path + "/brief"
+    checked(client.get(brief_path, headers=outsider), 404)
+    first_brief = checked(client.get(brief_path, headers=viewer), 200)
+    assert first_brief["run_id"] == first["run_id"] and first_brief["comparison"] is None
+    assert not first_brief["report_available"]
+    assert any(item["status"] == "unassigned" for item in first_brief["open_requests"])
+    assert all(item["review_status"] == "pending_review" for item in first_brief["findings"])
     item = next(
         row for row in first["review_information_items"] if "consent" in row["title"].lower()
     )
@@ -203,6 +210,11 @@ def _exercise(client: TestClient, runtime: PilotApplicationRuntime) -> None:
     assert created["status"] == "open" and created["owner_name"] == "Analyst"
     checked(client.post(tracker + "/requests", headers=analyst, json=request_data), 409)
     request_url = f"{tracker}/requests/{created['id']}"
+    open_requests = checked(client.get(brief_path, headers=viewer), 200)["open_requests"]
+    assert [row["id"] for row in open_requests if "consent" in row["title"].lower()] == [
+        created["id"]
+    ]
+    assert open_requests[0]["owner_name"] == "Analyst"
     assert review(first)["status"] == "waiting_for_information"
 
     outside_document = upload(
@@ -238,6 +250,10 @@ def _exercise(client: TestClient, runtime: PilotApplicationRuntime) -> None:
     assert tracked["status"] == "response_received" and not tracked["review_event_id"]
     checked(client.put(request_url, headers=analyst, json=edit), 409)
     second = run()
+    later_brief = checked(client.get(brief_path, headers=viewer), 200)
+    assert later_brief["comparison"]["previous_run_id"] == first["run_id"]
+    assert _CONSENT in later_brief["comparison"]["added_documents"]
+    assert later_brief["open_requests"][0]["status"] == "response_received"
     first_run = f"{path}/runs/{first['run_id']}"
     second_run = f"{path}/runs/{second['run_id']}"
     close_request = {
@@ -293,6 +309,15 @@ def _exercise(client: TestClient, runtime: PilotApplicationRuntime) -> None:
         200,
     )
     assert decision["status"] == "decided" and decision["finding_id"] == finding["finding_id"]
+    release_brief = checked(client.get(brief_path, headers=viewer), 200)
+    assert release_brief["report_available"]
+    assert not release_brief["open_requests"]
+    assert release_brief["agreed_actions"][0]["owner_name"] == "Analyst"
+    assert release_brief["agreed_actions"][0]["approval_event_id"] == impact["approval_event_id"]
+    assert release_brief["comparison"]["tracker_updates"]
+    assert any(
+        row["review_status"] == "approved" and row["citations"] for row in release_brief["findings"]
+    )
     assert [
         item["status"]
         for item in checked(client.get(request_url + "/history", headers=viewer), 200)["revisions"]
@@ -330,3 +355,37 @@ def _exercise(client: TestClient, runtime: PilotApplicationRuntime) -> None:
         )
         == 5
     )
+    onboard = {
+        "email": "pilot-new-analyst@example.com",
+        "display_name": "Pilot Analyst",
+        "role": "analyst",
+        "can_export": False,
+    }
+    checked(client.post(path + "/memberships", headers=analyst, json=onboard), 403)
+    enrollment = client.post(path + "/memberships", headers=admin, json=onboard)
+    created_user = checked(enrollment, 201)
+    assert enrollment.headers["cache-control"] == "no-store"
+    checked(client.post(path + "/memberships", headers=admin, json=onboard), 409)
+    login_response = checked(
+        client.post(
+            "/pilot/auth/login",
+            json={
+                "email": onboard["email"],
+                "password": created_user["initial_password"],
+            },
+        ),
+        200,
+    )
+    admitted = {"Authorization": f"Bearer {login_response['access_token']}"}
+    checked(client.get(brief_path, headers=admitted), 200)
+    checked(client.get(f"/pilot/deals/{other['deal_id']}/brief", headers=admitted), 404)
+    assert (
+        client.delete(f"{path}/memberships/{created_user['user_id']}", headers=admin).status_code
+        == 204
+    )
+    checked(client.get(brief_path, headers=admitted), 404)
+    member_events = runtime.database.list_audit_events(deal["deal_id"])
+    assert {"deal_member.provisioned", "deal_member.revoked"} <= {
+        item.action for item in member_events if item.object_id == created_user["user_id"]
+    }
+    assert all(created_user["initial_password"] not in str(item.detail) for item in member_events)
