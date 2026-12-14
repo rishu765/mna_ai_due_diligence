@@ -23,6 +23,7 @@ from .answer_evidence import (
     amendment_pair,
     asks_for_consent_event,
     financial_conflict,
+    matches_requested_fiscal_period,
     missing_evidence_reason,
     supports_consent_event,
 )
@@ -236,8 +237,13 @@ def draft_evidence_selection(
                     "Look for the executed consent letter or closing consent register."
                 ),
             )
+    passages = {
+        key: value
+        for key, value in passages.items()
+        if matches_requested_fiscal_period(question, value["quote"], value["filename"])
+    }
     if not passages:
-        return result("insufficient")
+        return result("insufficient", reason=missing_evidence_reason(question))
     amendment = amendment_pair(question, passages, documents)
     if amendment is not None:
         return result(
