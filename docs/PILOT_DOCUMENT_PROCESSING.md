@@ -7,10 +7,8 @@ validated, screened before storage, encrypted, parsed independently, classified,
 reported with a durable processing status. A bad file cannot silently disappear or discard the rest
 of its batch.
 
-This step does not replace the verified synthetic VDR used by the diligence workflow. Connecting
-real pilot chunks to evidence retrieval and optional model-assisted interpretation remains a later,
-controlled integration. Until that integration is verified, the analysis screen continues to label
-its 25-document run as synthetic.
+The analysis view supports both the synthetic demo VDR and analysis of documents uploaded to
+the workspace. Uploaded analysis preserves each file's evidence locators and processing warnings.
 
 ## Supported input
 
@@ -34,25 +32,50 @@ is a pilot safety layer, not a claim of equivalence to a maintained enterprise a
 The deployment/security stage must validate or replace it with the participating company's approved
 scanner before external company data is accepted.
 
+## Isolated intake and malware scanning
+
+With Compose, the app sends one file at a time through a private Unix socket to a non-root parser
+container. The container has no network access, application secrets, or deal-data volume. Each file
+gets a subprocess with a 90-second timeout and an 8 MiB serialized-result limit. The parser container
+has 768 MiB of memory, one CPU, and 128 MiB of temporary space. Document identity, classification,
+and citation locators remain under the app's control.
+
+A busy or unavailable parser returns HTTP 503 before a new original is stored, so a user can retry.
+During analysis, the app stops the run on a service outage. A document that individually exceeds
+processing limits becomes a named coverage exception. Direct local launches use the existing parser
+unless `MADD_PARSER_SOCKET` is configured.
+
+For firm deployments requiring maintained malware scanning, add `-f deploy/compose.clamav.yaml` to
+the Compose command and set `MADD_CLAMAV_SOCKET_DIRECTORY` to the Linux host directory containing the
+firm-managed `clamd.sock`. Grant the app user permission to connect. Keep the signature database
+current, set the stream and inspection limits for the agreed document policy, and configure ClamAV
+to flag scans that exceed inspection limits. Detected files are rejected. An unreachable scanner
+or unconfirmed result returns HTTP 503. Previously uploaded files without a ClamAV result are
+checked before they enter analysis under this profile.
+
+Validate the scanner, signature updates, files at the proposed limits, and recovery on the firm's
+host before using confidential documents. See the [OWASP upload guidance](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html)
+and [ClamAV protocol reference](https://docs.clamav.net/manual/Usage/ClamdProtocol.html).
+
 ## Storage and processing flow
 
 ```mermaid
 flowchart LR
     A[Authenticated raw upload] --> B[Filename, size, type, signature validation]
-    B --> C[Local malware and active-content screen]
-    C --> D[Deal-level SHA-256 duplicate check]
-    D --> E[AES-256-GCM encrypted object]
-    E --> F[Independent parser]
+    B --> D[Deal-level SHA-256 duplicate check]
+    D --> C[Content screen and configured malware scan]
+    C --> F[Independent parser]
     F --> G[Classification and structure-aware chunking]
-    G --> H[(Persistent deal-scoped chunks)]
-    G --> I[Indexed, partial, or failed status]
+    G --> E[AES-256-GCM encrypted object]
+    E --> H[(Persistent deal-scoped chunks)]
+    E --> I[Indexed, partial, or failed status]
     I --> J[UI inventory and batch report]
 ```
 
 Blob registration and the initial upload audit event remain atomic. Processing then replaces that
 document's persisted chunk set and writes its final status plus processing audit event in one
-transaction. Failed parsing retains the encrypted source, failure reason, and empty chunk set so an
-authorized user can diagnose or retry it later.
+transaction. Document-specific failures retain the encrypted source, failure reason, and empty chunk
+set for authorized diagnosis.
 
 ## OCR and table handling
 

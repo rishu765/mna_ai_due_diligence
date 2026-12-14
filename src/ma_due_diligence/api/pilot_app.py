@@ -10,10 +10,12 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ma_due_diligence.api.intake import IntakeUnavailable
 from ma_due_diligence.deal_rules import DealRulePolicy, evaluate_rules
 from ma_due_diligence.domain import ReviewActionType
 from ma_due_diligence.financial.equity_valuation import (
@@ -120,6 +122,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
     )
     throttle = LoginThrottle(context.http_security)
     review_lock = Lock()
+    upload_lock = Lock()
     app.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=list(context.http_security.allowed_hosts),
@@ -938,27 +941,35 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
                     raise HTTPException(status_code=413, detail="file exceeds the upload limit")
             except ValueError as error:
                 raise HTTPException(status_code=400, detail="invalid content length") from error
-        payload = bytearray()
-        async for block in request.stream():
-            payload.extend(block)
-            if len(payload) > documents.maximum_file_bytes:
-                raise HTTPException(status_code=413, detail="file exceeds the upload limit")
+        if not upload_lock.acquire(blocking=False):
+            raise HTTPException(status_code=503, detail="Document intake is busy. Retry shortly.")
         try:
-            record = documents.process_upload(
-                deal_id=deal_id,
-                encoded_filename=filename,
-                content_type=request.headers.get("content-type", "application/octet-stream"),
-                content=bytes(payload),
-                actor_id=authenticated.user_id,
-                batch_id=batch_id,
-            )
-        except UploadRejectedError as error:
-            rejection_status = 409 if error.code == "duplicate_document" else 422
-            raise HTTPException(
-                status_code=rejection_status,
-                detail={"code": error.code, "message": error.detail},
-            ) from error
-        return document_payload(record)
+            payload = bytearray()
+            async for block in request.stream():
+                payload.extend(block)
+                if len(payload) > documents.maximum_file_bytes:
+                    raise HTTPException(status_code=413, detail="file exceeds the upload limit")
+            try:
+                record = await run_in_threadpool(
+                    documents.process_upload,
+                    deal_id=deal_id,
+                    encoded_filename=filename,
+                    content_type=request.headers.get("content-type", "application/octet-stream"),
+                    content=bytes(payload),
+                    actor_id=authenticated.user_id,
+                    batch_id=batch_id,
+                )
+            except IntakeUnavailable as error:
+                raise HTTPException(status_code=503, detail=str(error)) from error
+            except UploadRejectedError as error:
+                rejection_status = 409 if error.code == "duplicate_document" else 422
+                raise HTTPException(
+                    status_code=rejection_status,
+                    detail={"code": error.code, "message": error.detail},
+                ) from error
+            return document_payload(record)
+        finally:
+            upload_lock.release()
 
     @app.get(
         "/pilot/deals/{deal_id}/document-batches/{batch_id}",
@@ -1011,6 +1022,8 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="deal not found"
             ) from error
+        except IntakeUnavailable as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         return run_payload(state["request"].run_id, state)

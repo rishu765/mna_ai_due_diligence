@@ -1,0 +1,11 @@
+# Optional confidential-data profile. Mount the directory containing the firm-managed clamd socket.
+services:
+  app:
+    environment:
+      MADD_REQUIRE_CLAMAV: "1"
+      MADD_CLAMAV_SOCKET: /clamav/clamd.sock
+    volumes:
+      - type: bind
+        source: ${MADD_CLAMAV_SOCKET_DIRECTORY:?set the directory containing clamd.sock}
+        target: /clamav
+        read_only: true

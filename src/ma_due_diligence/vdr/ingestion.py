@@ -8,7 +8,7 @@ import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Protocol, cast
 
 from ma_due_diligence.contracts import DocumentClassification
 from ma_due_diligence.domain import (
@@ -31,6 +31,7 @@ from ma_due_diligence.vdr.models import (
     IngestionIssueCode,
     IngestionRequest,
     ManifestEntry,
+    ParsedVdrDocument,
     VdrCorpus,
     VdrManifest,
 )
@@ -41,13 +42,17 @@ _VERSION_PATTERN = re.compile(r"(?:^|[_\s-])(v\d+(?:\.\d+)?|revised|draft|final)
 _PERIOD_PATTERN = re.compile(r"(?:^|[^a-z0-9])(FY\s*20\d{2}|20\d{2})(?:$|[^a-z0-9])", re.I)
 
 
+class DocumentParser(Protocol):
+    def parse(self, path: Path, document: VdrDocument) -> ParsedVdrDocument: ...
+
+
 class VdrIngestionPipeline:
     """Parse each document independently so one bad file does not discard the corpus."""
 
     def __init__(
         self,
         *,
-        parser: VdrDocumentParser | None = None,
+        parser: DocumentParser | None = None,
         classifier: RuleBasedDocumentClassifier | None = None,
         chunker: DiligenceChunker | None = None,
     ) -> None:

@@ -7,6 +7,9 @@ services:
       dockerfile: Dockerfile
     image: ${MADD_IMAGE:-madd-pilot}:${MADD_IMAGE_TAG:-local}
     restart: unless-stopped
+    depends_on:
+      parser:
+        condition: service_healthy
     environment:
       MADD_PILOT_DATA_DIR: /data-root/${MADD_DATA_SUBDIRECTORY:-current}
       MADD_BIND_HOST: 0.0.0.0
@@ -21,12 +24,14 @@ services:
       MADD_BOOTSTRAP_ADMIN_PASSWORD: ${MADD_BOOTSTRAP_ADMIN_PASSWORD:?set admin password}
       MADD_BOOTSTRAP_ADMIN_NAME: ${MADD_BOOTSTRAP_ADMIN_NAME:-Pilot Administrator}
       MADD_MAX_UPLOAD_BYTES: ${MADD_MAX_UPLOAD_BYTES:-52428800}
+      MADD_PARSER_SOCKET: /intake/parser.sock
       MADD_LOGIN_ATTEMPT_LIMIT: ${MADD_LOGIN_ATTEMPT_LIMIT:-5}
       MADD_LOGIN_WINDOW_SECONDS: ${MADD_LOGIN_WINDOW_SECONDS:-300}
       MADD_LOGIN_BLOCK_SECONDS: ${MADD_LOGIN_BLOCK_SECONDS:-900}
       MADD_AI_MODE: ${MADD_AI_MODE:-local_demo}
     volumes:
       - pilot_data:/data-root
+      - parser_socket:/intake:ro
     expose:
       - "8000"
     networks:
@@ -55,6 +60,37 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 3
+
+  parser:
+    image: ${MADD_IMAGE:-madd-pilot}:${MADD_IMAGE_TAG:-local}
+    restart: unless-stopped
+    command: ["python", "-m", "ma_due_diligence.intake_worker_cli"]
+    environment:
+      MADD_PARSER_SOCKET: /intake/parser.sock
+      MADD_MAX_UPLOAD_BYTES: ${MADD_MAX_UPLOAD_BYTES:-52428800}
+    volumes:
+      - parser_socket:/intake
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 768m
+    cpus: 1.0
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import os,socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(os.environ['MADD_PARSER_SOCKET'])
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
 
   caddy:
     image: caddy:2.8-alpine
@@ -105,6 +141,7 @@ services:
       - no-new-privileges:true
 
 volumes:
+  parser_socket:
   pilot_data:
     name: ${MADD_PILOT_DATA_VOLUME:-madd-pilot-${MADD_ENVIRONMENT:-pilot}-data}
   pilot_backups:
