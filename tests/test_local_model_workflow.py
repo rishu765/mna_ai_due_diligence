@@ -326,3 +326,27 @@ def test_picker_checks_build_memory_and_persists_per_user(
     assert "unavailable" in str(restarted.resolve("second", approved)[1]["reason"])
     with pytest.raises(ValueError, match="loopback"):
         Ollama("https://external.example")
+
+
+@pytest.mark.parametrize(
+    ("question", "record"),
+    [
+        ("Is there an agreed normalized working-capital peg?", "peg schedule"),
+        ("Who is on the incident-response roster?", "staffing roster"),
+    ],
+)
+def test_insufficient_draft_explains_which_record_to_request(question: str, record: str) -> None:
+    answer = draft_evidence_selection(
+        FixedAnswer({"status": "insufficient", "selections": []}),
+        question,
+        {
+            "S1": {
+                "filename": "profile.txt",
+                "locator": "1",
+                "excerpt": "The company posted updates.",
+            }
+        },
+    )
+    assert answer["status"] == "insufficient"
+    assert answer["points"] == []
+    assert record in str(answer["reason"])

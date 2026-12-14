@@ -23,6 +23,7 @@ from .answer_evidence import (
     amendment_pair,
     asks_for_consent_event,
     financial_conflict,
+    missing_evidence_reason,
     supports_consent_event,
 )
 from .pilot_rules import DealRuleFields, DealRulePolicyRequest, DealRuleRequest, rule_catalog
@@ -230,7 +231,10 @@ def draft_evidence_selection(
         if not passages:
             return result(
                 "insufficient",
-                reason="The retrieved passages do not verify whether consent was actually given.",
+                reason=(
+                    "The retrieved passages do not verify whether consent was actually given. "
+                    "Look for the executed consent letter or closing consent register."
+                ),
             )
     if not passages:
         return result("insufficient")
@@ -275,7 +279,11 @@ def draft_evidence_selection(
         if draft.status == "insufficient":
             if ids:
                 raise ValueError("Abstention included selections.")
-            return {"status": draft.status, "points": []}
+            return {
+                "status": draft.status,
+                "points": [],
+                "reason": missing_evidence_reason(question),
+            }
         if not ids or any(key not in passages for key in ids):
             raise ValueError("Evidence ID is unavailable.")
         if draft.status == "conflicting" and len({documents[key] for key in ids}) < 2:

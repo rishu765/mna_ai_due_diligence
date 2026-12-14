@@ -65,6 +65,22 @@ def supports_consent_event(passage: str, filename: str) -> bool:
     )
 
 
+def missing_evidence_reason(question: str) -> str:
+    """Describe which supporting record would help without asserting it is absent from the deal."""
+    query = question.casefold()
+    if re.search(r"\bworking[ -]capital\b", query) and "peg" in query:
+        return (
+            "The retrieved passages do not establish the agreed working-capital peg. "
+            "Look for the approved definition and peg schedule with supporting monthly balances."
+        )
+    if re.search(r"\bincident[ -]response\b", query) and "roster" in query:
+        return (
+            "The retrieved passages do not establish the incident-response assignments. "
+            "Look for the approved staffing roster or operational handover plan."
+        )
+    return "The retrieved passages do not directly establish the requested facts."
+
+
 def amendment_pair(
     question: str, passages: dict[str, dict[str, str]], documents: dict[str, str]
 ) -> tuple[str, str] | None:

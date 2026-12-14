@@ -316,3 +316,26 @@ test("uploaded evidence feeds analysis and explicit information exceptions relea
   ]);
   assert.equal(await previousReport.failure(), null);
 });
+
+test("a first run with zero actionable items still needs a named scope review", { timeout: 60_000 }, async (t) => {
+  const page = await openNewDeal(t);
+  await nav(page, "documents").click();
+  await page.locator("#document-upload").setInputFiles({
+    name: "public-company-profile.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Public company profile\nThe chief executive officer is Ada Rivera."),
+  });
+  await page.getByText("1 of 1 documents indexed.", { exact: true }).waitFor();
+  await nav(page, "analysis").click();
+  await page.getByLabel("Operational questions").fill("Who is the chief executive officer?");
+  await button(page, "Run analysis").click();
+  await page.getByText("Analysis is ready for human review.", { exact: true }).waitFor();
+  await nav(page, "report").click();
+  await heading(page, "Report is not available").waitFor();
+  await button(page, "Open review queue").click();
+  await heading(page, "Review analysis scope").waitFor();
+  await page.getByLabel("Overall review comment").fill("Reviewed the source coverage and limitations.");
+  await button(page, "Record scope review").click();
+  await button(page, "Download PDF report").waitFor();
+  await button(page, "Download Excel workbook").waitFor();
+});

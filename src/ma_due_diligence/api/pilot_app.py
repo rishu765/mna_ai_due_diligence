@@ -1329,8 +1329,6 @@ def _validate_complete_review(
     request = state.get("review_request")
     if coordinator is None or request is None:
         raise ValueError("review context is unavailable")
-    if not payload.decisions and "rerun_baseline" not in state:
-        raise ValueError("human review requires the pending decisions")
     subjects = [(item.subject_type, item.subject_id) for item in payload.decisions]
     if len(subjects) != len(set(subjects)):
         raise ValueError("each review subject may be decided only once")
