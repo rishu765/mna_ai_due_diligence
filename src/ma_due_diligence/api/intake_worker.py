@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
+from multiprocessing import get_context
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore
@@ -24,6 +24,7 @@ from .intake import MAX_PARSE_RESULT, PARSE_RESULT, PARSE_TIMEOUT, SUPPORTED_SUF
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 _slot = BoundedSemaphore()
 _UNREADABLE = 2
+_MODULE = "ma_due_diligence.api.intake_worker"
 
 
 @app.post("/parse/{suffix}", response_model=None)
@@ -54,17 +55,19 @@ async def parse(
 
 def _parse_job(source: Path) -> Response:
     output = source.with_suffix(".result")
+    # A clean fork server preloads the parser once. Each document still runs in a fresh process.
+    context = get_context("forkserver")
+    job = context.Process(target=_run_child, args=(source, output))  # type: ignore[attr-defined, unused-ignore]
+    job.start()
     try:
-        result = subprocess.run(
-            [sys.executable, "-m", "ma_due_diligence.api.intake_worker", str(source), str(output)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            timeout=PARSE_TIMEOUT,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return PlainTextResponse("Document exceeded the parser time limit.", status_code=422)
+        job.join(PARSE_TIMEOUT)
+        if job.is_alive():
+            job.kill()
+            job.join()
+            return PlainTextResponse("Document exceeded the parser time limit.", status_code=422)
+        result = job.exitcode
+    finally:
+        job.close()
     if not output.is_file():
         return PlainTextResponse(
             "Document could not be processed within parser limits.", status_code=422
@@ -75,13 +78,21 @@ def _parse_job(source: Path) -> Response:
         return PlainTextResponse(
             "Extracted content exceeds the parser output limit.", status_code=422
         )
-    if result.returncode == _UNREADABLE and payload:
+    if result == _UNREADABLE and payload:
         return Response(payload[:2000], status_code=422, media_type="text/plain")
-    if result.returncode != 0 or not payload:
+    if result != 0 or not payload:
         return PlainTextResponse(
             "Document could not be processed within parser limits.", status_code=422
         )
     return Response(payload, media_type="application/json")
+
+
+def _run_child(source: Path, output: Path) -> None:
+    # Parser and native-library output may contain private details. Only return the bounded result.
+    with open(os.devnull, "wb") as stream:
+        os.dup2(stream.fileno(), 1)
+        os.dup2(stream.fileno(), 2)
+    raise SystemExit(_child(source, output))
 
 
 def _child(source: Path, output: Path) -> int:
@@ -116,6 +127,10 @@ def _child(source: Path, output: Path) -> int:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        raise SystemExit(_child(Path(sys.argv[1]), Path(sys.argv[2])))
-    uvicorn.run(app, uds=os.environ["MADD_PARSER_SOCKET"], access_log=False, server_header=False)
+    get_context("forkserver").set_forkserver_preload([_MODULE])
+    uvicorn.run(
+        f"{_MODULE}:app",
+        uds=os.environ["MADD_PARSER_SOCKET"],
+        access_log=False,
+        server_header=False,
+    )
