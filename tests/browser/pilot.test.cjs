@@ -418,4 +418,19 @@ test("the diligence tracker links received consent and an approved finding to a 
   await page.getByRole("paragraph").filter({ hasText: "Record Apex consent on the closing checklist." }).waitFor();
   await page.getByText("Reviewed finding and citations", { exact: true }).click();
   await page.locator("[data-tracker-finding] details.finding").waitFor();
+  await page.getByText("Update impact", { exact: true }).click();
+  const editImpact = page.locator('form[data-tracker-form^="impacts/"]');
+  await editImpact.getByLabel("Status").selectOption("decided");
+  await Promise.all([
+    page.waitForResponse((response) => response.url().includes("/tracker/impacts/")
+      && response.request().method() === "PUT" && response.ok()),
+    button(page, "Save deal impact").click(),
+  ]);
+  await nav(page, "brief").click();
+  await heading(page, "Deal decision brief").waitFor();
+  await heading(page, "Material findings").waitFor();
+  await heading(page, "Agreed actions").waitFor();
+  await page.getByText(/New source · apex_signed_consent.txt/).waitFor();
+  await page.getByText(/Record Apex consent on the closing checklist./).waitFor();
+  await page.getByText("No outstanding requests.", { exact: true }).waitFor();
 });

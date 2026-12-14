@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ma_due_diligence.api.deal_brief import build_deal_brief
 from ma_due_diligence.api.deal_tracker import build_tracker_router
 from ma_due_diligence.api.intake import IntakeUnavailable
 from ma_due_diligence.deal_rules import DealRulePolicy, evaluate_rules
@@ -99,6 +100,7 @@ from .pilot_schemas import (
     PilotPrincipalResponse,
     PilotReviewSubmissionRequest,
     PilotStartRunRequest,
+    ProvisionDealMemberRequest,
 )
 from .rule_intent import draft_explicit_rule
 
@@ -837,6 +839,27 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             return {"enabled": False, "human_approval_required": True}
         return context.ai.policy.payload()
 
+    @app.post("/pilot/deals/{deal_id}/memberships", status_code=201)
+    def provision_deal_member(
+        deal_id: str,
+        payload: ProvisionDealMemberRequest,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> JsonObject:
+        require_deal_admin(deal_id, authenticated)
+        try:
+            user, password = context.auth.provision_deal_member(
+                actor=authenticated,
+                deal_id=deal_id,
+                **payload.model_dump(),
+            )
+        except PersistenceConflictError as error:
+            raise HTTPException(
+                409, "This account already exists. Use existing account access."
+            ) from error
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        return {"user_id": user.user_id, "email": user.email, "initial_password": password}
+
     @app.put(
         "/pilot/deals/{deal_id}/memberships",
         response_model=DealMembershipResponse,
@@ -1105,6 +1128,21 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         run_id, state = latest
         record_read(deal_id, authenticated, "run_evidence.viewed", "run", run_id)
         return run_payload(run_id, state)
+
+    @app.get("/pilot/deals/{deal_id}/brief")
+    def deal_brief(
+        deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
+    ) -> JsonObject:
+        try:
+            context.auth.require_permission(authenticated, deal_id, Permission.DEAL_READ)
+        except AuthorizationError as error:
+            raise HTTPException(status_code=404, detail="deal not found") from error
+        deal = context.database.get_deal(deal_id)
+        if deal is None or deal.transaction_type == "equity_research":
+            raise HTTPException(status_code=404, detail="deal not found")
+        brief = build_deal_brief(context.database, _runs_or_503(context), deal_id)
+        record_read(deal_id, authenticated, "deal_brief.viewed", "deal", deal_id)
+        return brief
 
     @app.get("/pilot/deals/{deal_id}/runs/{run_id}")
     def get_run(

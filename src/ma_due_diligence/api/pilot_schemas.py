@@ -128,6 +128,17 @@ class EquityScenarioRequest(BaseModel):
     capex_millions: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=6)
 
 
+class ProvisionDealMemberRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=254)]
+    display_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
+    ]
+    role: DealRole
+    can_export: StrictBool = False
+
+
 class AssignDealRoleRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

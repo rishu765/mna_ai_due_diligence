@@ -75,7 +75,7 @@
     const equity = deal.transaction_type === "equity_research";
     const available = equity
       ? ["overview", "documents", "equity"]
-      : ["overview", "documents", "analysis", "findings", "financials", "rules", "review", "tracker", "report"];
+      : ["overview", "documents", "analysis", "findings", "financials", "rules", "review", "tracker", "brief", "report"];
     return available.includes(page) ? page : "overview";
   }
 
@@ -210,6 +210,7 @@
       rules: renderDealRules,
       review: renderReview,
       tracker: renderTracker,
+      brief: renderDealBrief,
       report: renderReport,
     };
     if (!Object.hasOwn(renderers, name)) return;
@@ -237,7 +238,7 @@
     state.equityBrief = null;
     const equity = state.deal.transaction_type === "equity_research";
     document.querySelectorAll(".nav-item").forEach((item) => {
-      item.hidden = equity ? ["analysis", "findings", "financials", "rules", "review", "tracker", "report"].includes(item.dataset.route) : item.dataset.route === "equity";
+      item.hidden = equity ? ["analysis", "findings", "financials", "rules", "review", "tracker", "brief", "report"].includes(item.dataset.route) : item.dataset.route === "equity";
       if (item.dataset.route !== "deals") item.disabled = true;
     });
     pageContent.innerHTML = loading("Opening workspace…");
@@ -470,6 +471,19 @@
       if (!container.isConnected) return;
       container.innerHTML = `
         <h3>Deal members</h3>
+        <details>
+          <summary>Create a deal account</summary>
+          <form id="provision-member-form">
+            <div class="field-grid">
+              <label>New member name<input name="display_name" maxlength="100" required></label>
+              <label>New member email<input name="email" type="email" maxlength="254" required></label>
+              <label>New member role<select name="role">${roleOptions}</select></label>
+            </div>
+            <label class="permission-check"><input name="can_export" type="checkbox"> Allow report exports</label>
+            <button type="submit" class="button button-secondary">Create and assign account</button>
+          </form>
+        </details>
+        <div data-new-member-credential hidden role="status"></div>
         <form id="deal-member-form">
           <div class="field-grid">
             <label>Existing account email<input name="email" type="email" required maxlength="254"></label>
@@ -515,6 +529,34 @@
           button.disabled = false;
         }
       };
+      const provision = container.querySelector("#provision-member-form");
+      provision.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const fields = new FormData(provision);
+        const button = provision.querySelector("button");
+        button.disabled = true;
+        try {
+          const member = await api(`${path}/memberships`, {
+            method: "POST",
+            body: JSON.stringify({ display_name: fields.get("display_name"), email: fields.get("email"),
+              role: fields.get("role"), can_export: fields.has("can_export") }),
+          });
+          if (!container.isConnected) return;
+          const output = container.querySelector("[data-new-member-credential]");
+          if (!output) return;
+          const secret = document.createElement("code");
+          secret.textContent = member.initial_password;
+          output.textContent = `Account created for ${member.email}. Share this password through your approved secure channel. It is shown once. `;
+          output.append(secret);
+          output.hidden = false;
+          provision.reset();
+        } catch (failure) {
+          const output = container.querySelector("[data-new-member-credential]");
+          if (output) { output.textContent = failure.message; output.hidden = false; }
+        } finally {
+          button.disabled = false;
+        }
+      });
       const form = container.querySelector("#deal-member-form");
       form.addEventListener("submit", (event) => {
         event.preventDefault();
@@ -1009,6 +1051,65 @@
       <div class="page-heading"><div><h2>Evidence-linked findings</h2><p>Expand any finding to inspect its source excerpts and support status.</p></div>${state.run ? status(state.run.status) : ""}</div>
       ${state.run ? '<button class="button button-secondary" type="button" data-action="tracker">Open diligence tracker</button>' : ""}
       ${state.run ? findingList(state.run.findings) : empty("!", "No findings yet", "Start an analysis run before reviewing findings.", "Open analysis", "analysis")}`;
+    bindRouteButtons();
+  }
+
+  async function renderDealBrief() {
+    const revision = viewRevision;
+    const deal = state.deal;
+    setHeading(`Deals / ${deal.name}`, "Deal brief");
+    pageContent.innerHTML = loading("Loading the deal brief…");
+    let brief;
+    try { brief = await api(`/pilot/deals/${deal.deal_id}/brief`); }
+    catch (failure) {
+      if (revision === viewRevision) pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+      return;
+    }
+    if (revision !== viewRevision) return;
+    const e = escapeHtml;
+    const list = (items, format, emptyText) => items.length
+      ? `<ul class="brief-list">${items.map((item) => `<li>${format(item)}</li>`).join("")}</ul>`
+      : `<p class="muted">${e(emptyText)}</p>`;
+    const panel = (title, body) => `<section class="panel tracker-card"><h3>${title}</h3>${body}</section>`;
+    const owner = (item) => item.owner_available
+      ? e(item.owner_name) : item.owner_name ? `${e(item.owner_name)} · Reassign` : "Unassigned";
+    const finding = (item) => `<strong>${e(item.title)}</strong>
+      <span class="muted"> · ${e(pretty(item.severity))} severity · ${e(pretty(item.review_status))} · ${e(pretty(item.support))}</span>
+      <p>${e(item.description)}</p>
+      ${item.citations.length ? `<details><summary>Source citations</summary>${list(item.citations, (source) =>
+        `${e(source.filename || source.document_id || "Source")} · ${e(source.locator)}`, "")}</details>` : ""}`;
+    const request = (item) => `<strong>${e(item.title)}</strong>
+      <span class="muted"> · ${owner(item)}${item.due_date ? ` · Due ${e(item.due_date)}` : ""}</span>
+      <p>${e(pretty(item.status))} · ${e(item.reason)}${item.document_name ? ` · Evidence: ${e(item.document_name)}` : ""}</p>`;
+    const action = (item) => `<strong>${e(item.action)}</strong>
+      <span class="muted"> · ${owner(item)} · ${e(pretty(item.category))}</span>
+      <p>${e(item.finding_title)}${item.from_earlier_run ? " · Based on an earlier run" : ""}</p>
+      <p>${e(item.rationale)}</p>`;
+    const comparison = brief.comparison;
+    const changes = comparison ? `
+      ${list(comparison.added_documents, (name) => `New source · ${e(name)}`, "No new source files.")}
+      ${list(comparison.removed_documents, (name) => `Removed source · ${e(name)}`, "No source files removed.")}
+      ${list(comparison.finding_changes, (item) => `${e(pretty(item.change))} · ${e(item.title)}`, "No finding changes detected.")}
+      <details><summary>Tracker updates since the previous run started</summary>
+        ${list(comparison.tracker_updates, (item) =>
+          `${e(item.title)} · ${e(pretty(item.status))}${item.owner_name ? ` · ${e(item.owner_name)}` : ""}`,
+        "No tracker updates in this period.")}</details>` :
+      '<p class="muted">A comparable earlier run is needed to show changes.</p>';
+    pageContent.innerHTML = `
+      <div class="page-heading"><div><h2>Deal decision brief</h2>
+        <p>${e(deal.name)} · ${e(deal.target_name)} · ${brief.run_id
+          ? (brief.report_available ? "Reviewed report available" : `Report pending · ${e(pretty(brief.run_status))}`)
+          : "Analysis has not run"}</p></div></div>
+      <div class="rule-buttons">
+        <button class="button button-secondary" type="button" data-action="tracker">Open diligence tracker</button>
+        ${brief.report_available ? '<button class="button button-secondary" type="button" data-action="report">Open reviewed report</button>' :
+          '<button class="button button-secondary" type="button" data-action="analysis">Open analysis</button>'}
+      </div>
+      ${panel("Material findings", list(brief.findings, finding, "No material findings in the latest run."))}
+      ${panel("Open requests", list(brief.open_requests, request, "No outstanding requests."))}
+      ${panel("Agreed actions", list(brief.agreed_actions, action, "No agreed deal actions recorded."))}
+      ${brief.proposed_actions.length ? panel("Decisions pending", list(brief.proposed_actions, action, "")) : ""}
+      ${panel("Changes since the last run", changes)}`;
     bindRouteButtons();
   }
 
