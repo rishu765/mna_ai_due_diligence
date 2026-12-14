@@ -14,7 +14,7 @@ import sqlite3
 import zipfile
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Final, cast
@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 _MAGIC: Final = b"MADD-BACKUP-1\x00"
 _NONCE_BYTES: Final = 12
 _MANIFEST = "manifest.json"
-_DATABASES = ("pilot.sqlite3", "checkpoints.sqlite3")
+_DATABASES = ("pilot.sqlite3", "checkpoints.sqlite3", "local-models.sqlite3")
 _ROTATING_BACKUP = re.compile(r"pilot-\d{8}T\d{12}Z-[0-9a-f]{8}\.madd-backup")
 
 
@@ -160,6 +160,7 @@ def create_rotating_pilot_backup(
     key: bytes,
     *,
     retain: int,
+    replica_directory: Path | None = None,
     now: datetime | None = None,
 ) -> tuple[Path, PilotBackupManifest]:
     """Create, verify, and retain a bounded number of safely named pilot backups."""
@@ -168,10 +169,19 @@ def create_rotating_pilot_backup(
         raise ValueError("backup retention count must be positive")
     directory = backup_directory.resolve()
     directory.mkdir(parents=True, exist_ok=True)
+    replica = None if replica_directory is None else replica_directory.resolve()
+    if replica is not None and not replica.is_dir():
+        raise FileNotFoundError("backup replica directory must already exist")
+    if replica is not None and (
+        replica.is_relative_to(directory) or directory.is_relative_to(replica)
+    ):
+        raise ValueError("backup replica must be separate from the primary backup directory")
     timestamp = (now or datetime.now(UTC)).astimezone(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     destination = directory / f"pilot-{timestamp}-{uuid4().hex[:8]}.madd-backup"
     manifest = create_pilot_backup(data_directory, destination, key)
     verify_pilot_backup(destination, key)
+    if replica is not None:
+        _replicate_verified_backup(destination, replica, key, manifest)
     candidates = sorted(
         (
             path
@@ -187,6 +197,54 @@ def create_rotating_pilot_backup(
             raise BackupValidationError("refusing to remove an unsafe backup path")
         resolved.unlink()
     return destination, manifest
+
+
+def verify_latest_pilot_backup(
+    directory: Path,
+    key: bytes,
+    *,
+    maximum_age_hours: int,
+    now: datetime | None = None,
+) -> tuple[Path, PilotBackupManifest]:
+    """Validate the newest scheduled archive and reject a stale or future recovery point."""
+    if maximum_age_hours <= 0:
+        raise ValueError("maximum backup age must be positive")
+    archives = [
+        path
+        for path in directory.iterdir()
+        if not path.is_symlink() and path.is_file() and _ROTATING_BACKUP.fullmatch(path.name)
+    ]
+    if not archives:
+        raise BackupValidationError("no scheduled backup found")
+    archive = max(archives, key=lambda path: path.name)
+    manifest = verify_pilot_backup(archive, key)
+    age = (now or datetime.now(UTC)) - manifest.created_at
+    if age < timedelta(0) or age > timedelta(hours=maximum_age_hours):
+        raise BackupValidationError("latest authenticated backup is outside the freshness window")
+    return archive, manifest
+
+
+def _replicate_verified_backup(
+    archive: Path, replica: Path, key: bytes, expected: PilotBackupManifest
+) -> None:
+    temporary_path: Path | None = None
+    try:
+        with (
+            archive.open("rb") as source,
+            NamedTemporaryFile(
+                mode="wb", dir=replica, prefix=f".{archive.name}.", suffix=".tmp", delete=False
+            ) as target,
+        ):
+            temporary_path = Path(target.name)
+            shutil.copyfileobj(source, target)
+            target.flush()
+            os.fsync(target.fileno())
+        if verify_pilot_backup(temporary_path, key) != expected:
+            raise BackupValidationError("replica manifest differs from primary backup")
+        os.replace(temporary_path, replica / archive.name)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def _snapshot_sqlite(source: Path, destination: Path) -> None:
@@ -281,7 +339,7 @@ def _validate_entry_name(name: str) -> None:
     path = PurePosixPath(name)
     if path.is_absolute() or ".." in path.parts or not path.parts:
         raise BackupValidationError("backup contains an unsafe path")
-    if path.name in {"pilot.sqlite3", "checkpoints.sqlite3"} and len(path.parts) == 1:
+    if path.name in _DATABASES and len(path.parts) == 1:
         return
     if len(path.parts) >= 2 and path.parts[0] == "documents" and path.suffix == ".madd":
         return

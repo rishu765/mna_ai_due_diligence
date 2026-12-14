@@ -1,0 +1,17 @@
+services:
+  backup:
+    command:
+      - madd-pilot-backup
+      - scheduled
+      - /data-root/${MADD_DATA_SUBDIRECTORY:-current}
+      - /backups
+      - --retain
+      - ${MADD_BACKUP_RETAIN_COUNT:-14}
+      - --replica-directory
+      - /replica
+    volumes:
+      - type: bind
+        source: ${MADD_BACKUP_REPLICA_MOUNT:?set the approved backup replica mount}
+        target: /replica
+        bind:
+          create_host_path: false

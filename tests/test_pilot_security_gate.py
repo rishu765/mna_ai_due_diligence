@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -14,9 +14,11 @@ from ma_due_diligence.persistence import (
     PilotDatabase,
     PilotDealRecord,
     create_pilot_backup,
+    create_rotating_pilot_backup,
     restore_pilot_backup,
     verify_pilot_backup,
 )
+from ma_due_diligence.persistence.backup import verify_latest_pilot_backup
 from ma_due_diligence.security import PilotHttpSecurityPolicy
 from ma_due_diligence.security.service import PilotAuthService
 
@@ -149,3 +151,36 @@ def test_authenticated_read_path_has_bounded_pilot_smoke_performance(tmp_path: P
 
     assert all(response.status_code == 200 for response in responses)
     assert elapsed < 10.0
+
+
+def test_replica_authentication_freshness_and_model_preferences(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    database = PilotDatabase(source / "pilot.sqlite3")
+    database.initialize()
+    with sqlite3.connect(source / "local-models.sqlite3") as preferences:
+        preferences.execute("CREATE TABLE test_preference (value TEXT NOT NULL)")
+        preferences.execute("INSERT INTO test_preference VALUES ('auto')")
+    preferences.close()
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    key = bytes(range(32))
+    archive, manifest = create_rotating_pilot_backup(
+        source, tmp_path / "backups", key, retain=2, replica_directory=replica
+    )
+    copied = replica / archive.name
+    assert copied.read_bytes() == archive.read_bytes()
+    assert "local-models.sqlite3" in manifest.files
+    assert verify_latest_pilot_backup(replica, key, maximum_age_hours=26) == (copied, manifest)
+    with pytest.raises(BackupValidationError, match="freshness"):
+        verify_latest_pilot_backup(
+            replica, key, maximum_age_hours=26, now=manifest.created_at + timedelta(hours=27)
+        )
+    restored = tmp_path / "restored"
+    restore_pilot_backup(copied, restored, key)
+    with sqlite3.connect(restored / "local-models.sqlite3") as recovered:
+        assert recovered.execute("SELECT value FROM test_preference").fetchone() == ("auto",)
+    corrupted = bytearray(copied.read_bytes())
+    corrupted[-1] ^= 1
+    copied.write_bytes(corrupted)
+    with pytest.raises(BackupValidationError, match="authentication"):
+        verify_latest_pilot_backup(replica, key, maximum_age_hours=26)

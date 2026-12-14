@@ -55,6 +55,20 @@ async function openNewDeal(t) {
 
 test("refresh and browser history preserve navigation until sign-out", { timeout: 60_000 }, async (t) => {
   const page = await openNewDeal(t);
+  await page.getByText("Incident controls and audit trail", { exact: true }).click();
+  const mode = page.getByLabel("Deal mode");
+  await mode.selectOption("pause_ai");
+  await page.getByLabel("Incident reference").fill("INC-100");
+  await button(page, "Save incident mode").click();
+  await page.getByText("Incident mode saved.", { exact: true }).waitFor();
+  await page.getByText(/^deal_incident.updated/).waitFor();
+  await mode.selectOption("normal");
+  await page.getByLabel("Incident reference").fill("INC-100");
+  await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/incident")
+      && response.request().method() === "PUT" && response.ok()),
+    button(page, "Save incident mode").click(),
+  ]);
   await page.getByText("Workspace access, models and review policy", { exact: true }).click();
   await heading(page, "Deal members").waitFor();
   await page.getByLabel("Existing account email").waitFor();

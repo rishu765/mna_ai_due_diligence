@@ -372,8 +372,85 @@
     details.className = "panel";
     details.innerHTML = '<summary>Workspace access, models and review policy</summary><div class="workspace-settings"></div>';
     pageContent.append(details);
+    bindIncidentSettings();
     details.addEventListener("toggle", () => {
       if (details.open) loadWorkspaceSettings(details.querySelector(".workspace-settings"));
+    });
+  }
+
+  function bindIncidentSettings() {
+    const path = `/pilot/deals/${state.deal.deal_id}`;
+    const details = document.createElement("details");
+    details.className = "panel";
+    details.innerHTML = '<summary>Incident controls and audit trail</summary><div class="workspace-settings"></div>';
+    pageContent.append(details);
+    const container = details.querySelector(".workspace-settings");
+    details.addEventListener("toggle", async () => {
+      if (!details.open || container.childElementCount) return;
+      container.textContent = "Loading incident controls…";
+      try {
+        const incident = await api(`${path}/incident`);
+        if (!container.isConnected) return;
+        container.innerHTML = `<form id="incident-mode-form">
+          <label>Deal mode<select name="mode">
+            <option value="normal">Normal operation</option>
+            <option value="pause_ai">Pause AI drafting</option>
+            <option value="suspend_access">Suspend team access and AI drafting</option>
+          </select></label>
+          <label>Incident reference<input name="reference" required maxlength="40" pattern="[A-Z][A-Z0-9]*-[0-9]+" placeholder="INC-123"></label>
+          <button type="submit" class="button button-secondary">Save incident mode</button>
+          <p data-incident-status role="status"></p>
+        </form>
+        <h3>Deal audit trail</h3><div data-audit-events></div>
+        <button type="button" class="button button-secondary" data-load-audit>Load older events</button>`;
+        const form = container.querySelector("form");
+        form.elements.mode.value = incident.mode;
+        const status = container.querySelector("[data-incident-status]");
+        const list = container.querySelector("[data-audit-events]");
+        const older = container.querySelector("[data-load-audit]");
+        let before = null;
+        const loadAudit = async (reset = false) => {
+          older.disabled = true;
+          try {
+            const page = await api(`${path}/audit${!reset && before ? `?before=${before}` : ""}`);
+            if (reset) list.replaceChildren();
+            list.insertAdjacentHTML("beforeend", page.events.map((event) => `<details class="review-decision">
+              <summary>${escapeHtml(event.action)} · ${escapeHtml(event.occurred_at)}</summary>
+              <p>Actor ${escapeHtml(event.actor_id)} · ${escapeHtml(event.object_type)} ${escapeHtml(event.object_id)}</p>
+              ${Object.keys(event.detail).length ? `<pre>${escapeHtml(JSON.stringify(event.detail, null, 2))}</pre>` : ""}
+            </details>`).join("") || '<p class="muted">No audit events recorded.</p>');
+            before = page.next_before;
+            older.hidden = before === null;
+          } finally {
+            older.disabled = false;
+          }
+        };
+        older.addEventListener("click", () => loadAudit().catch((failure) => { status.textContent = failure.message; }));
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const fields = new FormData(form);
+          const submit = form.querySelector("button");
+          submit.disabled = true;
+          try {
+            const saved = await api(`${path}/incident`, {
+              method: "PUT",
+              body: JSON.stringify({ mode: fields.get("mode"), reference: fields.get("reference") }),
+            });
+            form.elements.mode.value = saved.mode;
+            form.elements.reference.value = "";
+            state.aiPolicy = null;
+            status.textContent = "Incident mode saved.";
+            await loadAudit(true);
+          } catch (failure) {
+            status.textContent = failure.message;
+          } finally {
+            submit.disabled = false;
+          }
+        });
+        await loadAudit(true).catch((failure) => { status.textContent = failure.message; });
+      } catch (failure) {
+        if (container.isConnected) container.textContent = failure.message;
+      }
     });
   }
 

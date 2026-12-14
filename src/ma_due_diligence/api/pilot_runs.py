@@ -28,7 +28,7 @@ from ma_due_diligence.persistence import (
     PilotReviewEventType,
     PilotRunRecord,
 )
-from ma_due_diligence.persistence.models import DealReviewPolicy
+from ma_due_diligence.persistence.models import DealReviewPolicy, JsonObject
 from ma_due_diligence.specialists.fixtures import (
     build_specialist_engagement,
     create_specialist_fixture_vdr,
@@ -226,6 +226,7 @@ class PilotRunService:
         submission: HumanReviewSubmission,
         ai_draft_ids: dict[tuple[str, str], str] | None = None,
         deal_review_policy: DealReviewPolicy | None = None,
+        reviewed_models: tuple[JsonObject, ...] = (),
     ) -> WorkflowState:
         record = self._database.get_run(deal_id, run_id)
         if record is None:
@@ -245,6 +246,30 @@ class PilotRunService:
             actions=state.get("review_actions", ()),
             ai_draft_ids=ai_draft_ids or {},
         )
+        report = state.get("report")
+        policy = state.get("rule_policy")
+        release = (
+            {
+                "report_id": report.report_id,
+                "rule_version": None if policy is None else policy.version,
+                "input_documents": [
+                    {"document_id": document.document_id, "sha256": document.checksum_sha256}
+                    for document in state.get("documents", ())
+                ],
+                "report_evidence_ids": sorted(
+                    {
+                        citation.evidence_id
+                        for section in report.sections
+                        for finding in section.findings
+                        for citation in finding.citations
+                    }
+                ),
+                "review_action_ids": list(report.review_action_ids),
+                "reviewed_ai_drafts": list(reviewed_models),
+            }
+            if report is not None and report_is_releasable(state)
+            else None
+        )
         self._database.save_run_with_review_events(
             updated,
             events,
@@ -259,6 +284,7 @@ class PilotRunService:
                     "decision_count": len(submission.decisions),
                     "ai_assisted_decision_count": len(ai_draft_ids or {}),
                     "status": state["status"].value,
+                    **({"release": release} if release is not None else {}),
                     **(
                         {"deal_review_policy": asdict(deal_review_policy)}
                         if deal_review_policy is not None

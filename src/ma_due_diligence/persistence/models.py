@@ -48,6 +48,12 @@ class DealReviewPolicy:
     allow_information_exceptions: bool = True
 
 
+class DealIncidentMode(StrEnum):
+    NORMAL = "normal"
+    PAUSE_AI = "pause_ai"
+    SUSPEND_ACCESS = "suspend_access"
+
+
 class StoredDocumentStatus(StrEnum):
     STORED = "stored"
     PROCESSING = "processing"
