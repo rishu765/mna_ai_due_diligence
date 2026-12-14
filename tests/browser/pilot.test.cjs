@@ -212,8 +212,11 @@ test("uploaded evidence feeds analysis and explicit information exceptions relea
   await page.getByRole("alert").getByText("Add at least one diligence question.").waitFor();
   await page.getByLabel("Financial questions").fill("What is FY2025 EBITDA?");
   await page.getByLabel("Legal questions").fill("Does Spruce Shops require consent?\nWhat does Section 7 say?");
-  await button(page, "Run analysis").click();
-  await page.getByText("Analysis is ready for human review.", { exact: true }).waitFor();
+  await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/runs?source=uploaded")
+      && response.request().method() === "POST" && response.status() === 201),
+    button(page, "Run analysis").click(),
+  ]);
   await heading(page, "Evidence by question").waitFor();
   await page.reload();
   await heading(page, "Evidence by question").waitFor();
