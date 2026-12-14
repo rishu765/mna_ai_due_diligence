@@ -412,7 +412,7 @@ test("the diligence tracker links received consent and an approved finding to a 
   await impact.getByLabel("Proposed action or decision").fill("Record Apex consent on the closing checklist.");
   await impact.getByLabel("Rationale").fill("The signed consent addresses the Section 7 requirement.");
   await button(page, "Add deal impact").click();
-  await page.getByText("Record Apex consent on the closing checklist.", { exact: true }).waitFor();
+  await page.getByRole("paragraph").filter({ hasText: "Record Apex consent on the closing checklist." }).waitFor();
   await page.getByText("Reviewed finding and citations", { exact: true }).click();
   await page.locator("[data-tracker-finding] details.finding").waitFor();
 });
