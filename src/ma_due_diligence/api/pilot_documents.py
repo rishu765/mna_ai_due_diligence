@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import re
 import zipfile
@@ -23,6 +24,7 @@ from ma_due_diligence.persistence import (
 from ma_due_diligence.vdr import IngestionRequest, VdrIngestionPipeline
 from ma_due_diligence.vdr.models import (
     ElementKind,
+    IngestedDocument,
     IngestionIssue,
     IngestionIssueCode,
     VdrCorpus,
@@ -231,7 +233,8 @@ class PilotDocumentProcessingService:
         )
         if not eligible:
             raise ValueError("Upload at least one readable document before starting analysis.")
-        sources: dict[Path, StoredDocumentRecord] = {}
+        documents: list[IngestedDocument] = []
+        retained_by_checksum: dict[str, str] = {}
         issues = [
             IngestionIssue(
                 IngestionIssueCode.PARSE_FAILED,
@@ -241,22 +244,43 @@ class PilotDocumentProcessingService:
             for item in records
             if item not in eligible
         ]
-        with TemporaryDirectory(prefix="madd-analysis-") as directory:
-            for index, item in enumerate(eligible):
-                filename = Path(item.original_filename).name
-                path = Path(directory).resolve() / str(index) / filename
-                try:
-                    path.parent.mkdir()
-                    path.write_bytes(
-                        self._documents.read_document(deal_id=deal_id, document_id=item.document_id)
+        for record in eligible:
+            filename = Path(record.original_filename).name
+            try:
+                content = self._documents.read_document(
+                    deal_id=deal_id, document_id=record.document_id
+                )
+            except (OSError, ValueError) as error:
+                raise ValueError(f"Could not read the stored upload {filename}.") from error
+
+            retained = retained_by_checksum.get(record.plaintext_sha256)
+            if retained is not None:
+                issues.append(
+                    IngestionIssue(
+                        IngestionIssueCode.DUPLICATE_DOCUMENT,
+                        filename,
+                        f"Exact duplicate of {retained}; duplicate was not indexed.",
                     )
-                except (OSError, ValueError) as error:
-                    raise ValueError(f"Could not read the stored upload {filename}.") from error
-                sources[path] = item
-            corpus = self._ingestion.ingest(IngestionRequest(run_id, files=tuple(sources)))
-            documents = []
+                )
+                continue
+
+            # Parsers need a file path, but no later stage needs the staged original.
+            try:
+                with TemporaryDirectory(prefix="madd-analysis-") as directory:
+                    path = Path(directory).resolve() / filename
+                    path.write_bytes(content)
+                    del content
+                    corpus = self._ingestion.ingest(IngestionRequest(run_id, files=(path,)))
+            except OSError as error:
+                if error.errno in {errno.ENOSPC, errno.EDQUOT}:
+                    raise ValueError(
+                        f"Temporary analysis storage is full while processing {filename}. "
+                        "Retry after other uploads or analyses finish, or ask the administrator "
+                        "to increase temporary storage."
+                    ) from error
+                raise ValueError(f"Could not stage {filename} for analysis.") from error
+
             for ingested in corpus.documents:
-                record = sources[Path(ingested.document.source_reference)]
                 document = replace(
                     ingested.document,
                     document_id=record.document_id,
@@ -281,14 +305,14 @@ class PilotDocumentProcessingService:
                         ),
                     )
                 )
+                retained_by_checksum[record.plaintext_sha256] = record.original_filename
             for issue in corpus.issues:
-                filename = Path(issue.source_path).name
                 issues.append(
                     replace(
                         issue,
-                        source_path=filename,
+                        source_path=record.original_filename,
                         message=_safe_processing_message(
-                            issue.message, Path(issue.source_path), filename
+                            issue.message, path, record.original_filename
                         ),
                     )
                 )
