@@ -190,3 +190,37 @@ Fresh backup volumes inherit the backup directory owner from the image. For an o
 that was previously initialized with different ownership, migrate the retained archives to a
 writable volume or have the deployment operator correct the ownership for the runtime user.
 The backup process runs as the unprivileged application user.
+
+## Step 7 incident controls and audit
+
+The named pilot administrator on call owns incident decisions and records a ticket reference. In
+**Overview → Incident controls and audit trail**, choose **Pause AI drafting** to block new draft
+requests while retaining source review, or **Suspend team access and AI drafting** to hide the
+deal from non-administrators and block subsequent requests from their existing sessions. The
+administrator retains investigation access. In-flight work and downloads already delivered are
+outside the reach of the switch. For suspected exposure, restrict ingress as well, preserve the
+audit and backups, and follow the escalation contacts in the partner pilot brief.
+
+The audit shows the actor, timestamp, affected object and event. Sensitive read events capture
+IDs and actions, without source passages, prompts, or notes. The release event records the
+input document IDs and checksums, report citation IDs, rule version, review action IDs, and
+provider/model IDs for referenced finding drafts. Question answer model build digests already
+appear on their own events. A separate answer draft does not become a report source. The audit is
+append-only through the API, and database/backup access stays restricted to operators.
+
+For a Linux pilot host, mount the approved off-host destination as a dedicated filesystem and
+grant its directory to the unprivileged backup user. Keep its retention and backup key custody
+separate from the primary host. Configure the host scheduler to run the following once daily
+during the approved maintenance window. Alert the incident owner on a nonzero exit, a stale
+replica, or a readiness failure.
+
+```sh
+bash deploy/backup-pilot.sh /etc/deallens/.env.pilot /mnt/deallens-backup
+```
+
+The job stops application writes, creates and verifies the encrypted archive, copies and
+authenticates it on the replica mount, checks the replica's recovery point age, and restarts the
+app. Restore a replica with the matching or newer backup tooling into an empty volume. Before
+admitting users, reapply any suspensions or account revocations made after that recovery point.
+For rollback to a release predating these controls, close ingress and inspect the old app
+locally. Reopen ingress only after equivalent controls are verified on the chosen release.

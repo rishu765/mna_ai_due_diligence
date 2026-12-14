@@ -9,7 +9,7 @@ from threading import Lock
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -28,7 +28,7 @@ from ma_due_diligence.persistence import (
     PilotDatabase,
     PilotDealRecord,
 )
-from ma_due_diligence.persistence.models import DealReviewPolicy
+from ma_due_diligence.persistence.models import DealIncidentMode, DealReviewPolicy, JsonObject
 from ma_due_diligence.security import (
     AuthenticationError,
     AuthorizationError,
@@ -82,6 +82,7 @@ from .pilot_runs import PilotRunService, report_is_releasable, review_history_pa
 from .pilot_schemas import (
     AssignDealRoleRequest,
     CreatePilotDealRequest,
+    DealIncidentRequest,
     DealMembershipResponse,
     DealModelPolicyRequest,
     DealReviewPolicyRequest,
@@ -456,6 +457,79 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             "qualified": [{"name": row.name, "digest": row.digest} for row in qualified],
         }
 
+    @app.get("/pilot/deals/{deal_id}/incident")
+    def incident_mode(
+        deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
+    ) -> dict[str, str]:
+        require_deal_admin(deal_id, authenticated)
+        return {"mode": context.database.deal_incident_mode(deal_id).value}
+
+    @app.put("/pilot/deals/{deal_id}/incident")
+    def set_incident_mode(
+        deal_id: str,
+        payload: DealIncidentRequest,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+    ) -> dict[str, str]:
+        require_deal_admin(deal_id, authenticated)
+        with review_lock:
+            previous = context.database.deal_incident_mode(deal_id)
+            if previous is not payload.mode:
+                context.database.set_deal_incident_mode(
+                    deal_id,
+                    payload.mode,
+                    PilotAuditEvent(
+                        event_id=f"audit-{uuid4().hex}",
+                        deal_id=deal_id,
+                        actor_id=authenticated.user_id,
+                        action="deal_incident.updated",
+                        object_type="deal",
+                        object_id=deal_id,
+                        detail={
+                            "from": previous.value,
+                            "to": payload.mode.value,
+                            "reference": payload.reference,
+                        },
+                        occurred_at=datetime.now(UTC),
+                    ),
+                )
+        return {"mode": payload.mode.value}
+
+    @app.get("/pilot/deals/{deal_id}/audit")
+    def get_deal_audit(
+        deal_id: str,
+        authenticated: Annotated[AuthPrincipal, Depends(principal)],
+        before: Annotated[int | None, Query(gt=0)] = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    ) -> dict[str, object]:
+        require_deal_admin(deal_id, authenticated)
+        page = context.database.audit_page(deal_id, before=before, limit=limit + 1)
+        return {
+            "events": [asdict(event) for _, event in page[:limit]],
+            "next_before": page[limit - 1][0] if len(page) > limit else None,
+        }
+
+    def require_active_drafting(deal_id: str) -> None:
+        if context.database.deal_incident_mode(deal_id) is not DealIncidentMode.NORMAL:
+            raise HTTPException(
+                status_code=409, detail="AI drafting is paused by the pilot administrator."
+            )
+
+    def record_read(
+        deal_id: str, actor: AuthPrincipal, action: str, object_type: str, object_id: str
+    ) -> None:
+        context.database.append_audit_event(
+            PilotAuditEvent(
+                event_id=f"audit-{uuid4().hex}",
+                deal_id=deal_id,
+                actor_id=actor.user_id,
+                action=action,
+                object_type=object_type,
+                object_id=object_id,
+                detail={},
+                occurred_at=datetime.now(UTC),
+            )
+        )
+
     @app.get("/pilot/deals/{deal_id}/review-policy")
     def get_review_policy(
         deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
@@ -540,6 +614,11 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         rule_workspace(deal_id, authenticated)
         if not deal_permissions(deal_id, authenticated, Permission.FINDING_DRAFT):
             return {"configured": False}
+        if context.database.deal_incident_mode(deal_id) is not DealIncidentMode.NORMAL:
+            return {
+                "configured": False,
+                "reason": "AI drafting is paused by the pilot administrator.",
+            }
         if context.local_models is not None:
             model, settings = context.local_models.resolve(
                 authenticated.user_id, context.database.approved_models(deal_id)
@@ -589,6 +668,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             state = _runs_or_503(context).state(deal_id=deal_id, run_id=run_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="run not found") from error
+        require_active_drafting(deal_id)
         questions = state.get("question_evidence", ())
         if not 0 <= question_index < len(questions):
             raise HTTPException(status_code=404, detail="question not found")
@@ -651,6 +731,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             **rule_catalog(deal.reporting_currency),
             "can_edit": can_edit,
             "can_suggest": can_edit
+            and context.database.deal_incident_mode(deal_id) is DealIncidentMode.NORMAL
             and (context.local_models is not None or context.model_assistance is not None),
         }
 
@@ -662,6 +743,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
     ) -> dict[str, object]:
         deal = rule_workspace(deal_id, authenticated)
         require_rule_editor(deal_id, authenticated)
+        require_active_drafting(deal_id)
         if context.database.deal_rule_policy(deal_id).version != payload.expected_version:
             raise HTTPException(
                 status_code=409, detail="The rules were updated. Reload before requesting a draft."
@@ -740,7 +822,10 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             ) from error
         if context.database.get_deal(deal_id) is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="deal not found")
-        if context.ai is None:
+        if (
+            context.ai is None
+            or context.database.deal_incident_mode(deal_id) is not DealIncidentMode.NORMAL
+        ):
             return {"enabled": False, "human_approval_required": True}
         return context.ai.policy.payload()
 
@@ -822,7 +907,10 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="deal not found"
             ) from error
-        return [document_payload(item) for item in documents.list_documents(deal_id)]
+        inventory = documents.list_documents(deal_id)
+        if context.database.get_deal(deal_id) is not None:
+            record_read(deal_id, authenticated, "document_inventory.viewed", "deal", deal_id)
+        return [document_payload(item) for item in inventory]
 
     @app.post(
         "/pilot/deals/{deal_id}/documents",
@@ -938,9 +1026,10 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
     ) -> dict[str, object]:
         runs = _runs_or_503(context)
-        ai = _ai_or_503(context)
         try:
             context.auth.require_permission(authenticated, deal_id, Permission.FINDING_DRAFT)
+            require_active_drafting(deal_id)
+            ai = _ai_or_503(context)
             state = runs.state(deal_id=deal_id, run_id=run_id)
             draft = ai.create_finding_draft(
                 deal_id=deal_id,
@@ -996,6 +1085,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         if latest is None:
             return Response(status_code=status.HTTP_204_NO_CONTENT)
         run_id, state = latest
+        record_read(deal_id, authenticated, "run_evidence.viewed", "run", run_id)
         return run_payload(run_id, state)
 
     @app.get("/pilot/deals/{deal_id}/runs/{run_id}")
@@ -1012,6 +1102,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="run not found"
             ) from error
+        record_read(deal_id, authenticated, "run_evidence.viewed", "run", run_id)
         return run_payload(run_id, state)
 
     @app.post("/pilot/deals/{deal_id}/runs/{run_id}/review")
@@ -1031,19 +1122,27 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
                 policy = context.database.deal_review_policy(deal_id)
                 _validate_complete_review(existing, payload, policy)
                 ai_draft_ids: dict[tuple[str, str], str] = {}
+                reviewed_models: list[JsonObject] = []
                 for item in payload.decisions:
                     if item.ai_draft_id is None:
                         continue
                     if item.subject_type != "finding":
                         raise ValueError("AI drafts may be attached only to finding decisions")
                     ai = _ai_or_503(context)
-                    ai.validate_reference(
+                    draft = ai.validate_reference(
                         deal_id=deal_id,
                         run_id=run_id,
                         finding_id=item.subject_id,
                         draft_id=item.ai_draft_id,
                     )
                     ai_draft_ids[(item.subject_type, item.subject_id)] = item.ai_draft_id
+                    reviewed_models.append(
+                        {
+                            "draft_id": draft.artifact_id,
+                            "provider_id": draft.payload.get("provider_id"),
+                            "model_id": draft.payload.get("model_id"),
+                        }
+                    )
                 decisions = tuple(
                     ReviewDecision(
                         item.subject_type,
@@ -1067,6 +1166,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
                     ),
                     ai_draft_ids=ai_draft_ids,
                     deal_review_policy=policy,
+                    reviewed_models=tuple(reviewed_models),
                 )
         except AuthorizationError as error:
             raise HTTPException(
@@ -1099,6 +1199,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="run not found"
             ) from error
+        record_read(deal_id, authenticated, "review_history.viewed", "run", run_id)
         return review_history_payload(events)
 
     @app.get(
@@ -1123,6 +1224,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             raise HTTPException(
                 status_code=409, detail="report is not available; review all blocking items"
             )
+        record_read(deal_id, authenticated, "report.viewed", "run", run_id)
         policy = state.get("rule_policy")
         return {
             "run_id": run_id,

@@ -32,6 +32,7 @@ from ma_due_diligence.security.models import (
 
 from .models import (
     ArtifactKind,
+    DealIncidentMode,
     DealReviewPolicy,
     DealStatus,
     JsonObject,
@@ -45,7 +46,15 @@ from .models import (
     StoredDocumentStatus,
 )
 
-_SCHEMA_VERSION = 7
+_SCHEMA_VERSION = 8
+
+_INCIDENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS pilot_deal_incident_modes (
+    deal_id TEXT PRIMARY KEY NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('normal', 'pause_ai', 'suspend_access')),
+    FOREIGN KEY (deal_id) REFERENCES pilot_deals(deal_id) ON DELETE CASCADE
+)
+"""
 
 _DEAL_REVIEW_POLICY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS pilot_deal_review_policies (
@@ -367,6 +376,11 @@ class PilotDatabase:
             connection.execute(_DEAL_REVIEW_POLICY_SCHEMA)
             connection.execute(
                 "INSERT OR IGNORE INTO pilot_schema_migrations(version, applied_at) "
+                "VALUES (7, datetime('now'))"
+            )
+            connection.execute(_INCIDENT_SCHEMA)
+            connection.execute(
+                "INSERT OR IGNORE INTO pilot_schema_migrations(version, applied_at) "
                 "VALUES (?, datetime('now'))",
                 (_SCHEMA_VERSION,),
             )
@@ -476,6 +490,10 @@ class PilotDatabase:
                 JOIN pilot_deal_memberships AS memberships
                   ON memberships.deal_id = deals.deal_id
                 WHERE memberships.user_id = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM pilot_deal_incident_modes AS incident
+                      WHERE incident.deal_id = deals.deal_id AND incident.mode = 'suspend_access'
+                  )
                 ORDER BY deals.updated_at DESC, deals.deal_id
                 """,
                 (user_id,),
@@ -629,6 +647,26 @@ class PilotDatabase:
             )
             if cursor.rowcount != 1:
                 raise KeyError("membership not found")
+            _append_audit_event(connection, self._fields, event)
+
+    def deal_incident_mode(self, deal_id: str) -> DealIncidentMode:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT mode FROM pilot_deal_incident_modes WHERE deal_id = ?", (deal_id,)
+            ).fetchone()
+        return DealIncidentMode.NORMAL if row is None else DealIncidentMode(row["mode"])
+
+    def set_deal_incident_mode(
+        self, deal_id: str, mode: DealIncidentMode, event: PilotAuditEvent
+    ) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO pilot_deal_incident_modes (deal_id, mode) VALUES (?, ?)
+                ON CONFLICT(deal_id) DO UPDATE SET mode = excluded.mode
+                """,
+                (deal_id, mode.value),
+            )
             _append_audit_event(connection, self._fields, event)
 
     def deal_review_policy(self, deal_id: str) -> DealReviewPolicy:
@@ -1174,6 +1212,20 @@ class PilotDatabase:
                 (deal_id,),
             ).fetchall()
         return tuple(_audit_from_row(row, self._fields) for row in rows)
+
+    def audit_page(
+        self, deal_id: str, *, before: int | None, limit: int
+    ) -> tuple[tuple[int, PilotAuditEvent], ...]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM pilot_audit_events
+                WHERE deal_id = ? AND (? IS NULL OR sequence < ?)
+                ORDER BY sequence DESC LIMIT ?
+                """,
+                (deal_id, before, before, limit),
+            ).fetchall()
+        return tuple((int(row["sequence"]), _audit_from_row(row, self._fields)) for row in rows)
 
     def deal_rule_policy(self, deal_id: str) -> DealRulePolicy:
         with self._connection() as connection:

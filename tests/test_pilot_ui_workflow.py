@@ -931,6 +931,59 @@ def test_reviewer_can_run_review_and_retrieve_report_through_pilot_api(tmp_path:
         assert client.get(f"{path}{suffix}", headers=headers).status_code == 409
 
 
+def test_incident_mode_enforces_access_on_active_sessions_and_audits_reads(tmp_path: Path) -> None:
+    client, token, database = _setup(tmp_path, DealRole.REVIEWER)
+    reviewer = _headers(token)
+    admin = _admin_headers(client)
+    deal = "/pilot/deals/deal-a"
+    run = client.post(deal + "/runs", headers=reviewer, json=_DEMO_QUESTIONS).json()
+    path = f"{deal}/runs/{run['run_id']}"
+    incident = {"mode": "pause_ai", "reference": "INC-100"}
+    assert client.put(deal + "/incident", json=incident, headers=reviewer).status_code == 403
+    assert client.put(deal + "/incident", json=incident, headers=admin).status_code == 200
+
+    assert client.get(path, headers=reviewer).status_code == 200
+    assert client.get(deal + "/ai-policy", headers=reviewer).json()["enabled"] is False
+    assert client.get(deal + "/assistance", headers=reviewer).json()["configured"] is False
+    assert client.post(path + "/questions/0/answer", headers=reviewer).status_code == 409
+    finding_id = run["findings"][0]["finding_id"]
+    assert (
+        client.post(path + f"/ai-drafts/findings/{finding_id}", headers=reviewer).status_code == 409
+    )
+
+    previous = database.get_deal("deal-a")
+    assert previous is not None
+    database.create_deal(replace(previous, deal_id="deal-b"))
+    assert client.get("/pilot/deals/deal-b/incident", headers=admin).json()["mode"] == "normal"
+
+    incident["mode"] = "suspend_access"
+    assert client.put(deal + "/incident", json=incident, headers=admin).status_code == 200
+    assert client.get("/pilot/me", headers=reviewer).status_code == 200
+    assert client.get("/pilot/deals", headers=reviewer).json() == []
+    assert client.get(path, headers=reviewer).status_code == 404
+    assert client.get(path + "/exports/report.pdf", headers=reviewer).status_code == 404
+    assert client.get(path + "/exports/workbook.xlsx", headers=reviewer).status_code == 404
+    assert client.get(deal + "/audit", headers=reviewer).status_code == 403
+    assert client.post(path + "/questions/0/answer", headers=admin).status_code == 409
+
+    first = client.get(deal + "/audit?limit=1", headers=admin).json()
+    assert first["events"][0]["detail"] == {
+        "from": "pause_ai",
+        "to": "suspend_access",
+        "reference": "INC-100",
+    }
+    older = client.get(f"{deal}/audit?before={first['next_before']}&limit=1", headers=admin).json()[
+        "events"
+    ][0]
+    assert older["action"] == "run_evidence.viewed"
+    assert older["actor_id"] == "user-member"
+    assert older["detail"] == {}
+
+    incident["mode"] = "normal"
+    assert client.put(deal + "/incident", json=incident, headers=admin).status_code == 200
+    assert client.get(path, headers=reviewer).status_code == 200
+
+
 def test_deal_policy_can_require_evidence_before_release(tmp_path: Path) -> None:
     client, token, database = _setup(tmp_path, DealRole.REVIEWER)
     reviewer = _headers(token)

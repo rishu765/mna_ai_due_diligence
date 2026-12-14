@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator
 
 from ma_due_diligence.domain import DiligenceWorkstream, ReviewActionType, Severity
-from ma_due_diligence.persistence.models import DealStatus
+from ma_due_diligence.persistence.models import DealIncidentMode, DealStatus
 from ma_due_diligence.security.models import DealRole
 from ma_due_diligence.specialists.plans import PLANS_BY_WORKSTREAM
 
@@ -48,6 +48,13 @@ class PilotDealResponse(BaseModel):
     workstreams: tuple[str, ...]
     notes: str | None
     status: DealStatus
+
+
+class DealIncidentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: DealIncidentMode
+    reference: Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9]*-[0-9]+$", max_length=40)]
 
 
 class DealReviewPolicyRequest(BaseModel):

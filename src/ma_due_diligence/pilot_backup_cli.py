@@ -14,6 +14,7 @@ from ma_due_diligence.persistence import (
     restore_pilot_backup,
     verify_pilot_backup,
 )
+from ma_due_diligence.persistence.backup import verify_latest_pilot_backup
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -37,6 +38,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     scheduled.add_argument("data_directory", type=Path)
     scheduled.add_argument("backup_directory", type=Path)
     scheduled.add_argument("--retain", type=int, default=14)
+    scheduled.add_argument("--replica-directory", type=Path)
+    latest = subparsers.add_parser(
+        "verify-latest", help="Verify the newest scheduled backup and age."
+    )
+    latest.add_argument("directory", type=Path)
+    latest.add_argument("--maximum-age-hours", type=int, default=26)
 
     arguments = parser.parse_args(argv)
     key = backup_key_from_environment()
@@ -46,14 +53,24 @@ def main(argv: Sequence[str] | None = None) -> None:
         manifest = verify_pilot_backup(arguments.archive, key)
     elif arguments.command == "restore":
         manifest = restore_pilot_backup(arguments.archive, arguments.destination, key)
+    elif arguments.command == "verify-latest":
+        archive, manifest = verify_latest_pilot_backup(
+            arguments.directory, key, maximum_age_hours=arguments.maximum_age_hours
+        )
+        print(json.dumps({"archive": archive.name, "created_at": manifest.created_at.isoformat()}))
+        return
     else:
         archive, manifest = create_rotating_pilot_backup(
             arguments.data_directory,
             arguments.backup_directory,
             key,
             retain=arguments.retain,
+            replica_directory=arguments.replica_directory,
         )
-        print(json.dumps({"archive": str(archive), "manifest": manifest.payload()}, sort_keys=True))
+        result: dict[str, object] = {"archive": str(archive), "manifest": manifest.payload()}
+        if arguments.replica_directory is not None:
+            result["replica_verified"] = True
+        print(json.dumps(result, sort_keys=True))
         return
     print(json.dumps(manifest.payload(), sort_keys=True))
 

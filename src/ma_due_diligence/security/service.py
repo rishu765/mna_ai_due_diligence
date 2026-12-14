@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from ma_due_diligence.persistence.database import PilotDatabase
-from ma_due_diligence.persistence.models import PilotAuditEvent, PilotDealRecord
+from ma_due_diligence.persistence.models import DealIncidentMode, PilotAuditEvent, PilotDealRecord
 
 from .errors import AuthenticationError, AuthorizationError
 from .models import (
@@ -200,6 +200,8 @@ class PilotAuthService:
     ) -> DealMembership | None:
         if principal.is_pilot_admin:
             return None
+        if self._database.deal_incident_mode(deal_id) is DealIncidentMode.SUSPEND_ACCESS:
+            raise AuthorizationError("deal access denied")
         membership = self._database.get_deal_membership(deal_id, principal.user_id)
         allowed = frozenset() if membership is None else _permissions_for(membership.role)
         if (
