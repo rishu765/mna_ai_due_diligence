@@ -202,6 +202,15 @@ class PilotArtifactRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class TrackerRevision:
+    entry_id: str
+    deal_id: str
+    kind: str
+    version: int
+    payload: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
 class PilotReviewEvent:
     event_id: str
     deal_id: str

@@ -312,3 +312,13 @@ dialog::backdrop { background: rgba(13,44,42,.45); backdrop-filter: blur(3px); }
 .workspace-settings .permission-check input {
   width: auto;
 }
+
+.tracker-card { margin-block-end: 16px; }
+.tracker-card .page-heading { margin-block-end: 10px; }
+.tracker-card details { margin-block-start: 14px; }
+.tracker-card summary { cursor: pointer; font-weight: 600; }
+.tracker-card form { display: grid; gap: 12px; margin-block-start: 12px; }
+.tracker-card fieldset { display: grid; gap: 12px; border: 0; padding: 0; margin: 0; }
+.tracker-card fieldset[hidden] { display: none; }
+.tracker-card button[type="submit"] { justify-self: start; }
+.tracker-card .tracker-history li { margin-block: 8px; }
