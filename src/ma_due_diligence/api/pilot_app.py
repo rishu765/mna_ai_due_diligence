@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ma_due_diligence.api.deal_tracker import build_tracker_router
 from ma_due_diligence.api.intake import IntakeUnavailable
 from ma_due_diligence.deal_rules import DealRulePolicy, evaluate_rules
 from ma_due_diligence.domain import ReviewActionType
@@ -166,6 +167,10 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             return context.auth.authenticate(token)
         except AuthenticationError as error:
             raise _unauthorized() from error
+
+    app.include_router(
+        build_tracker_router(context.database, context.auth, context.runs, principal)
+    )
 
     @app.get("/health")
     def health() -> dict[str, str]:

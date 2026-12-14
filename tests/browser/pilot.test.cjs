@@ -212,8 +212,11 @@ test("uploaded evidence feeds analysis and explicit information exceptions relea
   await page.getByRole("alert").getByText("Add at least one diligence question.").waitFor();
   await page.getByLabel("Financial questions").fill("What is FY2025 EBITDA?");
   await page.getByLabel("Legal questions").fill("Does Spruce Shops require consent?\nWhat does Section 7 say?");
-  await button(page, "Run analysis").click();
-  await page.getByText("Analysis is ready for human review.", { exact: true }).waitFor();
+  await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/runs?source=uploaded")
+      && response.request().method() === "POST" && response.status() === 201),
+    button(page, "Run analysis").click(),
+  ]);
   await heading(page, "Evidence by question").waitFor();
   await page.reload();
   await heading(page, "Evidence by question").waitFor();
@@ -338,4 +341,81 @@ test("a first run with zero actionable items still needs a named scope review", 
   await button(page, "Record scope review").click();
   await button(page, "Download PDF report").waitFor();
   await button(page, "Download Excel workbook").waitFor();
+});
+
+test("the diligence tracker links received consent and an approved finding to a closing action", { timeout: 90_000 }, async (t) => {
+  const page = await openNewDeal(t);
+  const id = /#deal\/([^/]+)/.exec(page.url())[1];
+  const token = await page.evaluate(() => sessionStorage.getItem("deallens.session"));
+  const headers = { Authorization: `Bearer ${token}` };
+  const root = `/pilot/deals/${id}`;
+  async function call(method, endpoint, data, extra = {}) {
+    const response = await page.request.fetch(endpoint, { method, data, headers: { ...headers, ...extra } });
+    assert.ok(response.ok(), await response.text());
+    return response.json();
+  }
+  const owner = await call("PUT", `${root}/memberships`, { email, role: "reviewer", can_export: true });
+  const upload = (name, data) => call("POST", `${root}/documents`, data, {
+    "X-Filename": name, "X-Upload-Batch": "tracker-browser", "Content-Type": "text/plain",
+  });
+  const run = () => call("POST", `${root}/runs?source=uploaded`, {
+    questions: [{ workstream: "legal_contractual", text: "Does Apex Retail require consent under Section 7?" }],
+  });
+  await upload("apex_customer_contract.txt",
+    "Customer Agreement - Apex Retail\nSection 7 Change of Control. Apex Retail consent is required before a change of control.");
+  const first = await run();
+  const item = first.review_information_items.find((request) => /consent/i.test(request.title));
+  assert.ok(item);
+  await page.reload();
+  await nav(page, "tracker").click();
+  await heading(page, "Diligence tracker").waitFor();
+  await page.getByText("Add a request", { exact: true }).click();
+  const create = page.locator('form[data-tracker-form="requests"]');
+  await create.getByLabel("Request from latest run").selectOption(item.item_id);
+  await create.getByLabel("Owner").selectOption(owner.user_id);
+  await create.getByLabel("Due date").fill("2026-06-30");
+  await button(page, "Add request").click();
+  await heading(page, item.title).waitFor();
+  await page.reload();
+  await heading(page, item.title).waitFor();
+
+  const consent = await upload("apex_signed_consent.txt",
+    "Executed Apex Retail consent\nApex Retail hereby consents to Northstar Holdings acquiring SecureTech under Section 7.\nSigned by Apex Retail authorized signatory.");
+  const second = await run();
+  await call("POST", `${root}/runs/${second.run_id}/review`, {
+    rationale: "Reviewed the Apex Retail agreement and signed consent.",
+    decisions: [
+      ...second.findings.map((finding) => ({ subject_type: "finding", subject_id: finding.finding_id,
+        action: "approve_finding", rationale: "Verified the original clause." })),
+      ...second.review_information_items.map((request) => ({
+        subject_type: "missing_information", subject_id: request.item_id,
+        action: "confirm_information_evidence", preferred_source_id: consent.document_id,
+        rationale: "Verified the signed consent from Apex Retail.",
+      })),
+    ],
+  });
+  await page.reload();
+  await heading(page, item.title).waitFor();
+  await page.getByText("Update request", { exact: true }).click();
+  const update = page.locator('form[data-tracker-form^="requests/"]');
+  await update.getByLabel("Status").selectOption("resolved");
+  await update.getByLabel("Evidence document").selectOption(consent.document_id);
+  await update.getByLabel("Seller response or evidence received").fill("Received and verified signed Apex Retail consent.");
+  await update.getByLabel("Reason for this update").fill("The reviewer confirmed the signed evidence.");
+  await button(page, "Save request").click();
+  await page.getByText("Reviewer confirmed the attached evidence.", { exact: true }).waitFor();
+  await page.getByText("Add a deal impact", { exact: true }).click();
+  const impact = page.locator('form[data-tracker-form="impacts"]');
+  const finding = second.findings.find((value) => /consent/i.test(value.title));
+  assert.ok(finding);
+  await impact.getByLabel("Approved finding").selectOption(finding.finding_id);
+  await impact.getByLabel("Owner").selectOption(owner.user_id);
+  await impact.getByLabel("Impact type").selectOption("closing_action");
+  await impact.getByLabel("Related request").selectOption({ label: item.title });
+  await impact.getByLabel("Proposed action or decision").fill("Record Apex consent on the closing checklist.");
+  await impact.getByLabel("Rationale").fill("The signed consent addresses the Section 7 requirement.");
+  await button(page, "Add deal impact").click();
+  await page.getByRole("paragraph").filter({ hasText: "Record Apex consent on the closing checklist." }).waitFor();
+  await page.getByText("Reviewed finding and citations", { exact: true }).click();
+  await page.locator("[data-tracker-finding] details.finding").waitFor();
 });

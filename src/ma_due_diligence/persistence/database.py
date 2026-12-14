@@ -44,9 +44,20 @@ from .models import (
     PilotRunRecord,
     StoredDocumentRecord,
     StoredDocumentStatus,
+    TrackerRevision,
 )
 
-_SCHEMA_VERSION = 8
+_SCHEMA_VERSION = 9
+_TRACKER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS pilot_tracker_revisions (
+    entry_id TEXT NOT NULL,
+    deal_id TEXT NOT NULL REFERENCES pilot_deals(deal_id),
+    kind TEXT NOT NULL CHECK(kind IN ('request', 'impact')),
+    version INTEGER NOT NULL CHECK(version > 0),
+    payload_json BLOB NOT NULL,
+    PRIMARY KEY (deal_id, kind, entry_id, version)
+)
+"""
 
 _INCIDENT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS pilot_deal_incident_modes (
@@ -381,6 +392,11 @@ class PilotDatabase:
             connection.execute(_INCIDENT_SCHEMA)
             connection.execute(
                 "INSERT OR IGNORE INTO pilot_schema_migrations(version, applied_at) "
+                "VALUES (8, datetime('now'))"
+            )
+            connection.execute(_TRACKER_SCHEMA)
+            connection.execute(
+                "INSERT OR IGNORE INTO pilot_schema_migrations(version, applied_at) "
                 "VALUES (?, datetime('now'))",
                 (_SCHEMA_VERSION,),
             )
@@ -409,6 +425,14 @@ class PilotDatabase:
                         for column in columns
                     )
                     connection.execute(f"UPDATE {table} SET {assignments}")
+                connection.execute(
+                    """UPDATE pilot_tracker_revisions
+                    SET payload_json = seal_content(
+                        'pilot_tracker_revisions.payload_json',
+                        deal_id || ':' || kind || ':' || entry_id || ':' || version,
+                        payload_json
+                    ) WHERE typeof(payload_json) = 'text'"""
+                )
                 connection.execute(_REVIEW_UPDATE_GUARD)
                 connection.execute(
                     "INSERT INTO pilot_content_protection VALUES (1, ?, 1)",
@@ -423,6 +447,67 @@ class PilotDatabase:
             connection.execute(
                 "UPDATE pilot_content_protection SET cleanup_pending = 0 WHERE id = 1"
             )
+
+    def tracker_revisions(
+        self, deal_id: str, kind: str, entry_id: str | None = None
+    ) -> tuple[TrackerRevision, ...]:
+        with self._connection() as connection:
+            if entry_id is None:
+                rows = connection.execute(
+                    """SELECT revision.* FROM pilot_tracker_revisions AS revision
+                    WHERE deal_id = ? AND kind = ? AND version = (
+                        SELECT MAX(latest.version) FROM pilot_tracker_revisions AS latest
+                        WHERE latest.deal_id = revision.deal_id AND latest.kind = revision.kind
+                        AND latest.entry_id = revision.entry_id
+                    ) ORDER BY entry_id""",
+                    (deal_id, kind),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT * FROM pilot_tracker_revisions
+                    WHERE deal_id = ? AND kind = ? AND entry_id = ? ORDER BY version DESC""",
+                    (deal_id, kind, entry_id),
+                ).fetchall()
+        return tuple(
+            TrackerRevision(
+                row["entry_id"],
+                deal_id,
+                kind,
+                row["version"],
+                _json_object(
+                    self._fields.read(
+                        "pilot_tracker_revisions.payload_json",
+                        f"{deal_id}:{kind}:{row['entry_id']}:{row['version']}",
+                        row["payload_json"],
+                    )
+                ),
+            )
+            for row in rows
+        )
+
+    def append_tracker_revision(self, revision: TrackerRevision, event: PilotAuditEvent) -> None:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            key = (revision.deal_id, revision.kind, revision.entry_id)
+            current = connection.execute(
+                """SELECT COALESCE(MAX(version), 0) FROM pilot_tracker_revisions
+                WHERE deal_id = ? AND kind = ? AND entry_id = ?""",
+                key,
+            ).fetchone()[0]
+            if current + 1 != revision.version:
+                raise PersistenceConflictError(
+                    "This entry already exists or changed. Reload the tracker."
+                )
+            encrypted = self._fields.seal(
+                "pilot_tracker_revisions.payload_json",
+                f"{revision.deal_id}:{revision.kind}:{revision.entry_id}:{revision.version}",
+                _json_dumps(revision.payload),
+            )
+            connection.execute(
+                "INSERT INTO pilot_tracker_revisions VALUES (?, ?, ?, ?, ?)",
+                (revision.entry_id, revision.deal_id, revision.kind, revision.version, encrypted),
+            )
+            _append_audit_event(connection, self._fields, event)
 
     def schema_version(self) -> int:
         with self._connection() as connection:

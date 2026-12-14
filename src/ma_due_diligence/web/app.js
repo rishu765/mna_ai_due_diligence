@@ -75,7 +75,7 @@
     const equity = deal.transaction_type === "equity_research";
     const available = equity
       ? ["overview", "documents", "equity"]
-      : ["overview", "documents", "analysis", "findings", "financials", "rules", "review", "report"];
+      : ["overview", "documents", "analysis", "findings", "financials", "rules", "review", "tracker", "report"];
     return available.includes(page) ? page : "overview";
   }
 
@@ -209,6 +209,7 @@
       financials: renderFinancials,
       rules: renderDealRules,
       review: renderReview,
+      tracker: renderTracker,
       report: renderReport,
     };
     if (!Object.hasOwn(renderers, name)) return;
@@ -236,7 +237,7 @@
     state.equityBrief = null;
     const equity = state.deal.transaction_type === "equity_research";
     document.querySelectorAll(".nav-item").forEach((item) => {
-      item.hidden = equity ? ["analysis", "findings", "financials", "rules", "review", "report"].includes(item.dataset.route) : item.dataset.route === "equity";
+      item.hidden = equity ? ["analysis", "findings", "financials", "rules", "review", "tracker", "report"].includes(item.dataset.route) : item.dataset.route === "equity";
       if (item.dataset.route !== "deals") item.disabled = true;
     });
     pageContent.innerHTML = loading("Opening workspace…");
@@ -1006,8 +1007,161 @@
     setHeading(`Deals / ${state.deal.name}`, "Findings");
     pageContent.innerHTML = `
       <div class="page-heading"><div><h2>Evidence-linked findings</h2><p>Expand any finding to inspect its source excerpts and support status.</p></div>${state.run ? status(state.run.status) : ""}</div>
+      ${state.run ? '<button class="button button-secondary" type="button" data-action="tracker">Open diligence tracker</button>' : ""}
       ${state.run ? findingList(state.run.findings) : empty("!", "No findings yet", "Start an analysis run before reviewing findings.", "Open analysis", "analysis")}`;
     bindRouteButtons();
+  }
+
+  async function renderTracker() {
+    const revision = viewRevision;
+    const deal = state.deal;
+    const root = `/pilot/deals/${deal.deal_id}`;
+    const path = `${root}/tracker`;
+    setHeading(`Deals / ${deal.name}`, "Diligence tracker");
+    pageContent.innerHTML = loading("Loading the diligence tracker…");
+    let tracker, documents;
+    try {
+      [tracker, documents] = await Promise.all([api(path), api(`${root}/documents`)]);
+    } catch (failure) {
+      if (revision === viewRevision) pageContent.innerHTML = `<p class="form-error">${escapeHtml(failure.message)}</p>`;
+      return;
+    }
+    if (revision !== viewRevision) return;
+    const e = escapeHtml;
+    const opts = (choices, current = "") => choices.map(([value, label]) =>
+      `<option value="${e(value)}"${value === current ? " selected" : ""}>${e(label)}</option>`).join("");
+    const ownerChoices = [["", "Select an owner"], ...tracker.owners.map((item) => [item.id, item.name])];
+    const owners = (owner = "") => `<label>Owner<select name="owner_id" required>${opts(ownerChoices, owner)}</select></label>`;
+    const due = (value = "") => `<label>Due date<input name="due_date" type="date" required value="${e(value)}"></label>`;
+    const area = (label, name, value = "", required = false) =>
+      `<label>${e(label)}<textarea name="${name}" maxlength="2400" rows="2"${required ? " required" : ""}>${e(value)}</textarea></label>`;
+    const saveButton = (label) => `<button class="button button-primary" type="submit">${e(label)}</button><p class="form-error" role="alert" hidden></p>`;
+    const evidenceOptions = [["", "Select a document"], ...documents.filter((item) =>
+      ["indexed", "partial"].includes(item.status)).map((item) => [item.document_id, item.filename])];
+    const requests = tracker.requests.sort((a, b) =>
+      Number(a.status === "resolved") - Number(b.status === "resolved") || a.due_date.localeCompare(b.due_date));
+    const impactKinds = [["valuation_assumption", "Valuation assumption"], ["purchase_price", "Purchase price"],
+      ["deal_term", "Deal term"], ["closing_action", "Closing action"]];
+    const informationItems = state.run?.review_information_items ?? [];
+    const approvedFindings = (state.run?.findings ?? []).filter((item) => item.status === "confirmed" && item.evidence.length);
+    const rowTitle = (item) => item.title || item.finding_title;
+    const history = (kind, item) =>
+      `<details data-tracker-history="${kind}/${e(item.id)}"><summary>History</summary><div class="tracker-history"></div></details>`;
+    const requestCards = requests.map((item) => {
+      const editable = tracker.can_write && (item.status !== "resolved" || tracker.can_review);
+      const states = [["open", "Open"], ["response_received", "Response received"]];
+      if (tracker.can_review) states.push(["resolved", "Resolved"]);
+      return `<article class="panel tracker-card">
+        <div class="page-heading"><div><h3>${e(item.title)}</h3><p>${e(item.reason)}</p></div>${status(item.status)}</div>
+        <p>${e(questionWorkstreams[item.workstream])} · ${e(item.owner_name)} · Due ${e(item.due_date)}</p>
+        ${item.response ? `<p>${e(item.response)}</p>` : ""}
+        ${item.document_name ? `<p>Evidence: ${e(item.document_name)}</p>` : ""}
+        ${item.review_event_id ? '<p>Reviewer confirmed the attached evidence.</p>' : ""}
+        ${editable ? `<details><summary>Update request</summary>
+          <form data-tracker-form="requests/${e(item.id)}" data-version="${item.version}">
+            <div class="field-grid">${owners(item.owner_id)}${due(item.due_date)}
+              <label>Status<select name="status">${opts(states, item.status)}</select></label>
+              <label>Evidence document<select name="document_id">${opts(evidenceOptions, item.document_id)}</select></label></div>
+            ${area("Seller response or evidence received", "response", item.response ?? "")}
+            ${area("Reason for this update", "rationale", "", true)}
+            ${item.source_item_id && tracker.can_review ? "<p class=\"muted\">To resolve this request, first confirm the evidence in the Review queue for the relevant run.</p>" : ""}
+            ${saveButton("Save request")}
+          </form></details>` : ""}
+        ${history("requests", item)}
+      </article>`;
+    }).join("");
+    const impactFields = (item = {}) => `<div class="field-grid">${owners(item.owner_id)}
+      <label>Impact type<select name="category">${opts(impactKinds, item.category)}</select></label>
+      <label>Status<select name="status">${opts([["proposed", "Proposed"], ["decided", "Decided"]], item.status)}</select></label>
+      <label>Related request<select name="request_id">${opts([["", "None"], ...requests.map((r) => [r.id, r.title])], item.request_id)}</select></label></div>
+      ${area("Proposed action or decision", "action", item.action ?? "", true)}
+      ${area("Rationale", "rationale", item.rationale ?? "", true)}`;
+    const impactCards = tracker.impacts.map((item) => `<article class="panel tracker-card">
+      <div class="page-heading"><div><h3>${e(item.finding_title)}</h3>
+        <p>${e(impactKinds.find(([value]) => value === item.category)?.[1])} · ${e(item.owner_name)}</p></div>${status(item.status)}</div>
+      <p>${e(item.action)}</p><p class="muted">${e(item.rationale)}</p>
+      ${item.source_run_id !== state.run?.run_id ? '<p class="muted">Based on an earlier analysis run.</p>' : ""}
+      ${item.request_id ? `<p>Related request: ${e(requests.find((request) => request.id === item.request_id)?.title ?? item.request_id)}</p>` : ""}
+      <details data-tracker-finding="${e(item.source_run_id)}" data-finding-id="${e(item.finding_id)}"><summary>Reviewed finding and citations</summary><div></div></details>
+      ${tracker.can_review ? `<details><summary>Update impact</summary><form data-tracker-form="impacts/${e(item.id)}" data-version="${item.version}">
+        ${impactFields(item)}${saveButton("Save deal impact")}</form></details>` : ""}
+      ${history("impacts", item)}</article>`).join("");
+    pageContent.innerHTML = `
+      <div class="page-heading"><div><h2>Diligence tracker</h2><p>Track outstanding evidence and the deal decisions tied to reviewed findings.</p></div></div>
+      <section class="panel tracker-card"><h3>Information requests</h3>
+        <p>${requests.filter((item) => item.status !== "resolved").length} outstanding · ${requests.filter((item) => item.status === "resolved").length} resolved</p>
+        ${tracker.can_write ? `<details><summary>Add a request</summary><form data-tracker-form="requests">
+          ${informationItems.length ? `<label>Request from latest run<select name="source_item_id">${opts([["", "Enter a new request"], ...informationItems.map((item) => [item.item_id, item.title])])}</select></label>` : ""}
+          <fieldset data-manual-request><label>Request title<input name="title" maxlength="240" required></label>
+            ${area("Why this is needed", "reason", "", true)}
+            <label>Workstream<select name="workstream">${opts(Object.entries(questionWorkstreams))}</select></label></fieldset>
+          <div class="field-grid">${owners()}${due()}</div>${saveButton("Add request")}</form></details>` : ""}
+      </section>
+      ${requestCards || '<p class="muted">No requests have been tracked yet.</p>'}
+      <section class="panel tracker-card"><h3>Deal impacts</h3>
+        ${tracker.can_review && approvedFindings.length ? `<details><summary>Add a deal impact</summary><form data-tracker-form="impacts">
+          <label>Approved finding<select name="finding_id" required>${opts([["", "Select a finding"], ...approvedFindings.map((item) => [item.finding_id, item.title])])}</select></label>
+          ${impactFields()}${saveButton("Add deal impact")}</form></details>` : tracker.can_review ? '<p>Approve a cited finding before adding a deal impact.</p>' : ""}
+      </section>
+      ${impactCards || '<p class="muted">No deal impacts have been recorded yet.</p>'}`;
+    const sourceRequest = pageContent.querySelector('[name="source_item_id"]');
+    if (sourceRequest) sourceRequest.addEventListener("change", () => {
+      const manual = pageContent.querySelector("[data-manual-request]");
+      manual.hidden = manual.disabled = Boolean(sourceRequest.value);
+    });
+    pageContent.querySelectorAll("[data-tracker-form]").forEach((form) => {
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const target = form.dataset.trackerForm;
+        const body = Object.fromEntries([...new FormData(form)].filter(([, value]) => value !== ""));
+        if (form.dataset.version) body.version = Number(form.dataset.version);
+        if (body.source_item_id || body.finding_id) body.source_run_id = state.run?.run_id;
+        if (body.status === "resolved") {
+          const current = requests.find((item) => target === `requests/${item.id}`);
+          body.review_run_id = current?.review_run_id || state.run?.run_id;
+        }
+        const button = form.querySelector('button[type="submit"]');
+        const error = form.querySelector(".form-error");
+        button.disabled = true;
+        error.hidden = true;
+        try {
+          await api(`${path}/${target}`, {
+            method: body.version ? "PUT" : "POST", body: JSON.stringify(body),
+          });
+          if (revision === viewRevision) await renderTracker();
+        } catch (failure) {
+          error.textContent = failure.message;
+          error.hidden = false;
+        } finally {
+          button.disabled = false;
+        }
+      });
+    });
+    pageContent.querySelectorAll("[data-tracker-history], [data-tracker-finding]").forEach((details) => {
+      details.addEventListener("toggle", async () => {
+        if (!details.open || details.dataset.loaded) return;
+        const content = details.querySelector(":scope > div");
+        content.textContent = "Loading…";
+        try {
+          if (details.dataset.trackerHistory) {
+            const result = await api(`${path}/${details.dataset.trackerHistory}/history`);
+            content.innerHTML = `<ol>${result.revisions.map((item) => `<li>
+              <strong>${e(pretty(item.status))}</strong> · ${e(item.owner_name)} · ${e(item.updated_by)} · ${e(new Date(item.updated_at).toLocaleString())}
+              ${item.due_date ? `<p>Due ${e(item.due_date)}</p>` : ""}
+              ${item.response || item.action ? `<p>${e(item.response || item.action)}</p>` : ""}
+              ${item.document_name ? `<p>Evidence: ${e(item.document_name)}</p>` : ""}
+              ${item.rationale ? `<p>${e(item.rationale)}</p>` : ""}</li>`).join("")}</ol>`;
+          } else {
+            const run = await api(`${root}/runs/${details.dataset.trackerFinding}`);
+            const finding = run.findings.find((item) => item.finding_id === details.dataset.findingId);
+            content.innerHTML = finding ? findingList([finding]) : "<p>Finding unavailable.</p>";
+          }
+          details.dataset.loaded = "true";
+        } catch (failure) {
+          content.textContent = failure.message;
+        }
+      });
+    });
   }
 
   function renderRunRules(run) {
