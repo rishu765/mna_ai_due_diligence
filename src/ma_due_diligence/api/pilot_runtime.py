@@ -18,7 +18,9 @@ from ma_due_diligence.persistence import (
 )
 from ma_due_diligence.security import http_security_policy_from_environment
 from ma_due_diligence.security.service import PilotAuthService
+from ma_due_diligence.vdr import VdrIngestionPipeline
 
+from .intake import ClamAVScanner, IsolatedDocumentParser
 from .local_models import LocalModels
 from .model_assistance import StructuredModel
 from .pilot_ai import controlled_ai_from_environment
@@ -48,9 +50,17 @@ class PilotApplicationRuntime:
             self.data_directory / "documents",
             document_key,
         )
+        parser_socket = os.environ.get("MADD_PARSER_SOCKET")
+        scanner_socket = os.environ.get("MADD_CLAMAV_SOCKET")
+        if os.environ.get("MADD_REQUIRE_CLAMAV") == "1" and not scanner_socket:
+            raise RuntimeError("Configure MADD_CLAMAV_SOCKET when MADD_REQUIRE_CLAMAV=1.")
         self.documents = PilotDocumentProcessingService(
             self.database,
             PilotDocumentService(self.database, self.document_store),
+            ingestion=VdrIngestionPipeline(parser=IsolatedDocumentParser(parser_socket))
+            if parser_socket
+            else None,
+            malware_scanner=ClamAVScanner(scanner_socket) if scanner_socket else None,
             policy=UploadPolicy(
                 maximum_file_bytes=_positive_environment_integer(
                     "MADD_MAX_UPLOAD_BYTES", 50 * 1024 * 1024

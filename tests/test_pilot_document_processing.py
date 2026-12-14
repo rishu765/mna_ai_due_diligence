@@ -11,6 +11,7 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
+from ma_due_diligence.api.intake import IntakeUnavailable
 from ma_due_diligence.api.pilot_app import PilotApiContext, create_pilot_app
 from ma_due_diligence.api.pilot_documents import (
     PilotDocumentProcessingService,
@@ -27,6 +28,7 @@ from ma_due_diligence.persistence import (
 from ma_due_diligence.security import DealRole
 from ma_due_diligence.security.service import PilotAuthService
 from ma_due_diligence.specialists.fixtures import create_specialist_fixture_vdr
+from ma_due_diligence.vdr import VdrIngestionPipeline
 from ma_due_diligence.vdr.ingestion import manifest_from_json
 
 _NOW = datetime(2026, 10, 25, 12, 0, tzinfo=UTC)
@@ -90,6 +92,32 @@ def test_valid_csv_is_scanned_encrypted_parsed_and_indexed(tmp_path: Path) -> No
         "document_stored",
         "document_processing_completed",
     ]
+
+
+def test_parser_outage_does_not_store_an_upload_or_block_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database, processor = _services(tmp_path)
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise IntakeUnavailable("The parser is temporarily unavailable.")
+
+    def upload() -> StoredDocumentStatus:
+        return processor.process_upload(
+            deal_id="deal-a",
+            encoded_filename="minutes.txt",
+            content_type="text/plain",
+            content=b"The board will meet on Tuesday.",
+            actor_id="user-analyst",
+            batch_id="batch-1",
+        ).status
+
+    with monkeypatch.context() as patch:
+        patch.setattr(VdrIngestionPipeline, "ingest", unavailable)
+        with pytest.raises(IntakeUnavailable):
+            upload()
+    assert database.list_documents("deal-a") == ()
+    assert upload() is StoredDocumentStatus.INDEXED
 
 
 @pytest.mark.parametrize("exhausted", [False, True])

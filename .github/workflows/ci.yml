@@ -67,6 +67,26 @@ jobs:
           compose=(docker compose -p madd-ci-compose -f deploy/compose.yaml -f deploy/compose.backup-replica.yaml --profile ops)
           trap '"${compose[@]}" down --volumes' EXIT
           "${compose[@]}" up --detach --no-build --wait --wait-timeout 90 app
+          "${compose[@]}" exec -T app python - <<'PY'
+          import os
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          from ma_due_diligence.api.intake import IsolatedDocumentParser
+          from ma_due_diligence.domain import DiligenceWorkstream, DocumentType, VdrDocument
+
+          parser = IsolatedDocumentParser(os.environ["MADD_PARSER_SOCKET"])
+          document = VdrDocument(
+              "smoke-doc", "smoke-deal", "minutes.txt", DocumentType.OTHER,
+              (DiligenceWorkstream.OPERATIONAL,), "minutes.txt",
+          )
+          with TemporaryDirectory() as folder:
+              path = Path(folder) / document.filename
+              path.write_text("7. Record the approval in the board minutes.", encoding="utf-8")
+              parsed = parser.parse(path, document)
+              assert parsed.document == document
+              assert parsed.elements[0].clause_number == "7"
+          PY
           result=$("${compose[@]}" run --rm -T backup)
           "${compose[@]}" run --rm -T backup madd-pilot-backup verify-latest /replica
           RESULT="$result" python -c 'import json,os; result=json.loads(os.environ["RESULT"]); assert result["replica_verified"]; assert result["archive"].endswith(".madd-backup"); assert "pilot.sqlite3" in result["manifest"]["files"]'
