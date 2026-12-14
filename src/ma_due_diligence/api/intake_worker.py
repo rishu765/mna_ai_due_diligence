@@ -126,7 +126,7 @@ def _child(source: Path, output: Path) -> int:
     return 0
 
 
-if __name__ == "__main__":
+def main() -> None:
     get_context("forkserver").set_forkserver_preload([_MODULE])
     uvicorn.run(
         f"{_MODULE}:app",

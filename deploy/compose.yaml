@@ -64,7 +64,7 @@ services:
   parser:
     image: ${MADD_IMAGE:-madd-pilot}:${MADD_IMAGE_TAG:-local}
     restart: unless-stopped
-    command: ["python", "-m", "ma_due_diligence.api.intake_worker"]
+    command: ["python", "-m", "ma_due_diligence.intake_worker_cli"]
     environment:
       MADD_PARSER_SOCKET: /intake/parser.sock
       MADD_MAX_UPLOAD_BYTES: ${MADD_MAX_UPLOAD_BYTES:-52428800}

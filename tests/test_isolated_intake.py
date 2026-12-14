@@ -91,7 +91,7 @@ def test_isolated_parser_roundtrip_and_failure(tmp_path: Path) -> None:
         with pytest.raises(IntakeUnavailable):
             parser.parse(path, document)
         with subprocess.Popen(
-            [sys.executable, "-m", "ma_due_diligence.api.intake_worker"],
+            [sys.executable, "-m", "ma_due_diligence.intake_worker_cli"],
             env={**os.environ, "MADD_PARSER_SOCKET": address, "MADD_MAX_UPLOAD_BYTES": "2048"},
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
