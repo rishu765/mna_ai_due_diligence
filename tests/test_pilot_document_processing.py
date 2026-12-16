@@ -120,6 +120,27 @@ def test_parser_outage_does_not_store_an_upload_or_block_retry(
     assert upload() is StoredDocumentStatus.INDEXED
 
 
+def test_upload_replay_returns_the_same_document_without_a_second_write(tmp_path: Path) -> None:
+    database, processor = _services(tmp_path)
+
+    def upload(batch: str, upload_id: str) -> str:
+        return processor.process_upload(
+            deal_id="deal-a",
+            encoded_filename="minutes.txt",
+            content_type="text/plain",
+            content=b"The board will meet on Tuesday.",
+            actor_id="user-analyst",
+            batch_id=batch,
+            upload_id=upload_id,
+        ).document_id
+
+    first = upload("batch-1", "request-1")
+    assert upload("batch-1", "request-1") == first
+    with pytest.raises(UploadRejectedError, match="Exact duplicate"):
+        upload("batch-2", "request-2")
+    assert len(database.list_documents("deal-a")) == 1
+
+
 @pytest.mark.parametrize("exhausted", [False, True])
 def test_analysis_stages_at_most_one_original_and_cleans_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exhausted: bool

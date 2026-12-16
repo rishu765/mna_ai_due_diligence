@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import Final
 from urllib.parse import unquote
 from uuid import uuid4
@@ -139,6 +140,7 @@ class PilotDocumentProcessingService:
         self._policy = policy or UploadPolicy()
         self._scanner = scanner or LocalContentScanner(self._policy)
         self._malware_scanner = malware_scanner
+        self._staging = Lock()
         self._ingestion = ingestion or VdrIngestionPipeline(
             parser=VdrDocumentParser(ocr_enabled=True, pdf_table_extraction=True)
         )
@@ -156,6 +158,7 @@ class PilotDocumentProcessingService:
         content: bytes,
         actor_id: str,
         batch_id: str,
+        upload_id: str | None = None,
     ) -> StoredDocumentRecord:
         try:
             filename = _validate_upload(
@@ -165,6 +168,8 @@ class PilotDocumentProcessingService:
                 batch_id,
                 self._policy,
             )
+            if upload_id is not None and not _BATCH_PATTERN.fullmatch(upload_id):
+                raise UploadRejectedError("invalid_upload_id", "Invalid upload request identifier.")
         except UploadRejectedError as error:
             self._audit_rejection(
                 deal_id=deal_id,
@@ -177,7 +182,25 @@ class PilotDocumentProcessingService:
             raise
         checksum = hashlib.sha256(content).hexdigest()
         duplicate = self._database.list_documents_by_checksum(deal_id, checksum)
-        if duplicate:
+        previous = next(
+            (
+                item
+                for item in duplicate
+                if upload_id is not None
+                and item.metadata.get("upload_request_id") == upload_id
+                and item.metadata.get("batch_id") == batch_id
+                and item.original_filename == filename
+                and item.status is not StoredDocumentStatus.DELETED
+            ),
+            None,
+        )
+        if previous is not None and previous.status in {
+            StoredDocumentStatus.INDEXED,
+            StoredDocumentStatus.PARTIAL,
+            StoredDocumentStatus.FAILED,
+        }:
+            return previous
+        if duplicate and previous is None:
             duplicate_error = UploadRejectedError(
                 "duplicate_document",
                 f"Exact duplicate of {duplicate[0].original_filename} was not stored.",
@@ -234,7 +257,7 @@ class PilotDocumentProcessingService:
 
         # A transient parser failure must leave the upload retryable, without a duplicate record.
         try:
-            with TemporaryDirectory(prefix="madd-upload-") as temporary_directory:
+            with self._staging, TemporaryDirectory(prefix="madd-upload-") as temporary_directory:
                 temporary_path = Path(temporary_directory).resolve() / filename
                 temporary_path.write_bytes(content)
                 corpus = self._ingestion.ingest(IngestionRequest(deal_id, files=(temporary_path,)))
@@ -243,7 +266,8 @@ class PilotDocumentProcessingService:
                 "Temporary upload processing is unavailable. Retry shortly."
             ) from error
 
-        document_id = f"doc-{uuid4().hex}"
+        if previous is not None:
+            return self._record_ingestion(previous, corpus, temporary_path, actor_id)
         metadata: dict[str, object] = {
             "batch_id": batch_id,
             "validation": "accepted",
@@ -252,9 +276,11 @@ class PilotDocumentProcessingService:
             "scan_status": "clean",
             "processing_stage": "stored",
         }
+        if upload_id is not None:
+            metadata["upload_request_id"] = upload_id
         record = self._documents.store_document(
             deal_id=deal_id,
-            document_id=document_id,
+            document_id=f"doc-{uuid4().hex}",
             original_filename=filename,
             content=content,
             content_type=content_type,
@@ -318,7 +344,9 @@ class PilotDocumentProcessingService:
 
             # Parsers need a file path, but no later stage needs the staged original.
             try:
-                with TemporaryDirectory(prefix="madd-analysis-") as directory:
+                # Uploads and overlapping analyses share this one-original
+                # scratch budget and the isolated parser, one file at a time.
+                with self._staging, TemporaryDirectory(prefix="madd-analysis-") as directory:
                     path = Path(directory).resolve() / filename
                     path.write_bytes(content)
                     del content

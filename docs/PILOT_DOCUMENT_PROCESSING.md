@@ -112,10 +112,26 @@ batch finishes.
 - `GET /pilot/deals/{deal_id}/documents`
 - `POST /pilot/deals/{deal_id}/documents`
 - `GET /pilot/deals/{deal_id}/document-batches/{batch_id}`
+- `GET /pilot/deals/{deal_id}/work-status`
 
 Upload bodies contain one raw file. Required headers are `X-Filename`, `X-Upload-Batch`,
 `Content-Type`, and the bearer authorization header. The server does not rely on UI visibility for
 authorization.
+
+The app queues uploads and analysis in arrival order within each workspace. Across workspaces,
+one upload and up to two analyses may run at once. They share the scratch and parser capacity one
+file at a time. The workspace status endpoint exposes its waiting counts and current operation to
+members with read access. An uploaded analysis takes its document inventory when it starts.
+
+Clients can send `X-Upload-Request-Id` and reuse it for a retry of the same file and batch. A retry
+after a lost response returns the original document record. Other exact duplicates still return
+the duplicate error. The browser supplies this identifier and retries temporary upload failures.
+When the parser restarts, the service retries the interrupted parse for up to 30 seconds. If
+recovery takes longer, the user can retry using the existing evidence.
+
+The request queue lives in the pilot app process. An app restart closes active HTTP requests.
+Completed uploads and analyses remain persisted, and clients can resubmit interrupted uploads
+with the same request identifier. Keep one app process per pilot stack.
 
 ## Scratch storage during uploaded analysis
 
@@ -134,7 +150,7 @@ the encrypted originals.
 - Scanned tables, complex merged cells, charts, images, and formula semantics may require specialist
   extraction adapters.
 - Uploaded chunks are persisted but are not yet allowed to influence the synthetic report.
-- Retry, replacement, deletion, and richer version-management interactions remain future UI work.
+- Replacement, deletion, and richer version-management interactions remain future UI work.
 
 ## Verification
 
