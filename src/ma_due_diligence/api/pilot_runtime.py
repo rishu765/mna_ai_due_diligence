@@ -57,7 +57,9 @@ class PilotApplicationRuntime:
         self.documents = PilotDocumentProcessingService(
             self.database,
             PilotDocumentService(self.database, self.document_store),
-            ingestion=VdrIngestionPipeline(parser=IsolatedDocumentParser(parser_socket))
+            ingestion=VdrIngestionPipeline(
+                parser=IsolatedDocumentParser(parser_socket, recovery_seconds=30)
+            )
             if parser_socket
             else None,
             malware_scanner=ClamAVScanner(scanner_socket) if scanner_socket else None,

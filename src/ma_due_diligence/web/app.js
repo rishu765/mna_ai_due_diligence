@@ -645,19 +645,17 @@
     document.querySelector("#choose-documents").disabled = true;
     let accepted = 0;
     const failures = [];
+    let currentFile = "";
+    const stopWatching = watchDealWork(dealId, token, (work) => {
+      if (!currentFile) return;
+      progress.textContent = work.running === "upload" && !work.uploads_waiting
+        ? `Processing ${currentFile}` : `Waiting to process ${currentFile}`;
+    });
     for (const [index, file] of files.entries()) {
-      progress.textContent = `Processing ${index + 1} of ${files.length}: ${file.name}`;
+      currentFile = `${index + 1} of ${files.length}: ${file.name}`;
+      progress.textContent = `Waiting to process ${currentFile}`;
       try {
-        const response = await fetch(`/pilot/deals/${dealId}/documents`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": file.type || "application/octet-stream",
-            "X-Filename": encodeURIComponent(file.name),
-            "X-Upload-Batch": batchId,
-          },
-          body: file,
-        });
+        const response = await submitUpload(dealId, token, batchId, file);
         const body = await response.json().catch(() => ({}));
         if (!response.ok) {
           const detail = typeof body.detail === "object" ? body.detail.message : body.detail;
@@ -671,6 +669,7 @@
         failures.push(`${file.name}: ${failure.message}`);
       }
     }
+    stopWatching();
     uploadingDeals.delete(dealId);
     if (state.deal?.deal_id !== dealId || state.token !== token) return;
     state.equityBrief = null;
@@ -688,6 +687,46 @@
         ? failures.join(" · ") + nextStep
         : `${accepted} files ready.${nextStep}`;
     }
+  }
+
+  async function submitUpload(dealId, token, batchId, file) {
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": file.type || "application/octet-stream",
+      "X-Filename": encodeURIComponent(file.name),
+      "X-Upload-Batch": batchId,
+      "X-Upload-Request-Id": crypto.randomUUID(),
+    };
+    for (let attempt = 0; ; attempt += 1) {
+      if (state.token !== token) throw new Error("Sign in again to continue uploading.");
+      try {
+        const response = await fetch(`/pilot/deals/${dealId}/documents`, {
+          method: "POST", headers, body: file,
+        });
+        if (response.status !== 503 || attempt >= 2) return response;
+      } catch (failure) {
+        if (!(failure instanceof TypeError) || attempt >= 2) throw failure;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
+    }
+  }
+
+  function watchDealWork(dealId, token, update) {
+    let active = true;
+    let checking = false;
+    const timer = setInterval(async () => {
+      if (checking || state.token !== token || state.deal?.deal_id !== dealId) return;
+      checking = true;
+      try {
+        const work = await api(`/pilot/deals/${dealId}/work-status`);
+        if (active && state.token === token && state.deal?.deal_id === dealId) update(work);
+      } catch {
+        // The upload or analysis request handles its own outcome.
+      } finally {
+        checking = false;
+      }
+    }, 1000);
+    return () => { active = false; clearInterval(timer); };
   }
 
   function documentRow(item) {
@@ -1022,9 +1061,13 @@
   async function runAnalysis(source, dealId, questions) {
     const token = state.token;
     const pending = document.createElement("div");
-    pending.innerHTML = loading(source === "uploaded"
-      ? "Analyzing files from this workspace…" : "Analyzing the bundled synthetic data room…");
+    pending.innerHTML = loading("Waiting to start analysis…");
     pageContent.append(pending);
+    const stopWatching = watchDealWork(dealId, token, (work) => {
+      if (work.running !== "analysis") return;
+      pending.innerHTML = loading(source === "uploaded"
+        ? "Analyzing files from this workspace…" : "Analyzing the bundled synthetic data room…");
+    });
     try {
       const run = await api(`/pilot/deals/${dealId}/runs?source=${source}`, {
         method: "POST",
@@ -1041,6 +1084,7 @@
       toast(failure.message, true);
       return false;
     } finally {
+      stopWatching();
       pending.remove();
     }
   }

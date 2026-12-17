@@ -6,6 +6,7 @@ import http.client
 import socket
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Final
 
 from pydantic import TypeAdapter
@@ -49,10 +50,26 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
 
 
 class IsolatedDocumentParser:
-    def __init__(self, socket_path: str) -> None:
+    def __init__(self, socket_path: str, *, recovery_seconds: float = 0) -> None:
         self._socket_path = socket_path
+        self._recovery_seconds = recovery_seconds
 
     def parse(self, path: Path, document: VdrDocument) -> ParsedVdrDocument:
+        try:
+            return self._parse_once(path, document)
+        except _ParserInterrupted:
+            deadline = monotonic() + self._recovery_seconds
+            while monotonic() < deadline:
+                sleep(min(0.5, max(0, deadline - monotonic())))
+                try:
+                    return self._parse_once(path, document)
+                except _ParserInterrupted:
+                    continue
+            raise IntakeUnavailable(
+                "Document parser is temporarily unavailable. Retry shortly."
+            ) from None
+
+    def _parse_once(self, path: Path, document: VdrDocument) -> ParsedVdrDocument:
         connection = _UnixHTTPConnection(self._socket_path)
         try:
             with path.open("rb") as source:
@@ -68,6 +85,8 @@ class IsolatedDocumentParser:
                     raise DocumentParseError("Extracted content exceeds the parser output limit.")
                 if response.status == 422:
                     raise DocumentParseError(payload.decode("utf-8", errors="replace"))
+                if response.status == 503:
+                    raise _ParserInterrupted
                 if response.status != 200:
                     raise IntakeUnavailable(
                         "Document parser is temporarily unavailable. Retry shortly."
@@ -82,12 +101,18 @@ class IsolatedDocumentParser:
                 )
         except IntakeUnavailable:
             raise
-        except (OSError, http.client.HTTPException, ValueError) as error:
+        except (OSError, http.client.HTTPException) as error:
+            raise _ParserInterrupted from error
+        except ValueError as error:
             raise IntakeUnavailable(
                 "Document parser is temporarily unavailable. Retry shortly."
             ) from error
         finally:
             connection.close()
+
+
+class _ParserInterrupted(RuntimeError):
+    pass
 
 
 class ClamAVScanner:

@@ -102,6 +102,7 @@ from .pilot_schemas import (
     PilotStartRunRequest,
     ProvisionDealMemberRequest,
 )
+from .pilot_work_queue import PilotQueueFull, PilotWorkQueue
 from .rule_intent import draft_explicit_rule
 
 
@@ -125,7 +126,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
     )
     throttle = LoginThrottle(context.http_security)
     review_lock = Lock()
-    upload_lock = Lock()
+    work_queue = PilotWorkQueue()
     app.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=list(context.http_security.allowed_hosts),
@@ -954,6 +955,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
         filename: Annotated[str, Header(alias="X-Filename")],
         batch_id: Annotated[str, Header(alias="X-Upload-Batch")],
+        upload_id: Annotated[str | None, Header(alias="X-Upload-Request-Id")] = None,
     ) -> dict[str, object]:
         documents = _documents_or_503(context)
         try:
@@ -969,15 +971,14 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
                     raise HTTPException(status_code=413, detail="file exceeds the upload limit")
             except ValueError as error:
                 raise HTTPException(status_code=400, detail="invalid content length") from error
-        if not upload_lock.acquire(blocking=False):
-            raise HTTPException(status_code=503, detail="Document intake is busy. Retry shortly.")
         try:
-            payload = bytearray()
-            async for block in request.stream():
-                payload.extend(block)
-                if len(payload) > documents.maximum_file_bytes:
-                    raise HTTPException(status_code=413, detail="file exceeds the upload limit")
-            try:
+            async with work_queue.admit(deal_id, upload=True):
+                context.auth.require_permission(authenticated, deal_id, Permission.DOCUMENT_WRITE)
+                payload = bytearray()
+                async for block in request.stream():
+                    payload.extend(block)
+                    if len(payload) > documents.maximum_file_bytes:
+                        raise HTTPException(status_code=413, detail="file exceeds the upload limit")
                 record = await run_in_threadpool(
                     documents.process_upload,
                     deal_id=deal_id,
@@ -986,18 +987,35 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
                     content=bytes(payload),
                     actor_id=authenticated.user_id,
                     batch_id=batch_id,
+                    upload_id=upload_id,
                 )
-            except IntakeUnavailable as error:
-                raise HTTPException(status_code=503, detail=str(error)) from error
-            except UploadRejectedError as error:
-                rejection_status = 409 if error.code == "duplicate_document" else 422
-                raise HTTPException(
-                    status_code=rejection_status,
-                    detail={"code": error.code, "message": error.detail},
-                ) from error
-            return document_payload(record)
-        finally:
-            upload_lock.release()
+                return document_payload(record)
+        except AuthorizationError as error:
+            raise HTTPException(status_code=404, detail="deal not found") from error
+        except PilotQueueFull as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Diligence queue is full. Retry shortly.",
+                headers={"Retry-After": "2"},
+            ) from error
+        except IntakeUnavailable as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        except UploadRejectedError as error:
+            rejection_status = 409 if error.code == "duplicate_document" else 422
+            raise HTTPException(
+                status_code=rejection_status,
+                detail={"code": error.code, "message": error.detail},
+            ) from error
+
+    @app.get("/pilot/deals/{deal_id}/work-status")
+    async def deal_work_status(
+        deal_id: str, authenticated: Annotated[AuthPrincipal, Depends(principal)]
+    ) -> dict[str, int | str | None]:
+        try:
+            context.auth.require_permission(authenticated, deal_id, Permission.DEAL_READ)
+        except AuthorizationError as error:
+            raise HTTPException(status_code=404, detail="deal not found") from error
+        return work_queue.status(deal_id)
 
     @app.get(
         "/pilot/deals/{deal_id}/document-batches/{batch_id}",
@@ -1020,7 +1038,7 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             raise HTTPException(status_code=400, detail=error.detail) from error
 
     @app.post("/pilot/deals/{deal_id}/runs", status_code=status.HTTP_201_CREATED)
-    def start_run(
+    async def start_run(
         deal_id: str,
         authenticated: Annotated[AuthPrincipal, Depends(principal)],
         source: Literal["demo", "uploaded"] = "demo",
@@ -1035,13 +1053,16 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             if request is None:
                 raise HTTPException(status_code=422, detail="Add at least one diligence question.")
             start = runs.start_uploaded_run if source == "uploaded" else runs.start_demo_run
-            state = start(
-                deal_id=deal_id,
-                actor_id=authenticated.user_id,
-                questions=tuple(
-                    DiligenceQuestion(item.workstream, item.text) for item in request.questions
-                ),
-            )
+            async with work_queue.admit(deal_id, upload=False):
+                context.auth.require_permission(authenticated, deal_id, Permission.ANALYSIS_RUN)
+                state = await run_in_threadpool(
+                    start,
+                    deal_id=deal_id,
+                    actor_id=authenticated.user_id,
+                    questions=tuple(
+                        DiligenceQuestion(item.workstream, item.text) for item in request.questions
+                    ),
+                )
         except AuthorizationError as error:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="deal not found"
@@ -1052,6 +1073,12 @@ def create_pilot_app(context: PilotApiContext) -> FastAPI:
             ) from error
         except IntakeUnavailable as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
+        except PilotQueueFull as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Diligence queue is full. Retry shortly.",
+                headers={"Retry-After": "2"},
+            ) from error
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         return run_payload(state["request"].run_id, state)
