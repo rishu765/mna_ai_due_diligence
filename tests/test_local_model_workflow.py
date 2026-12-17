@@ -305,9 +305,9 @@ def test_compound_contract_question_cites_requirement_and_execution() -> None:
     answer = draft_evidence_selection(FixedAnswer(None), question, evidence)
     assert answer["status"] == "answered"
     assert answer["method"] == "evidence_check"
-    assert [item["text"] for item in answer["points"]] == [
-        row["excerpt"] for row in evidence.values()
-    ]
+    points = answer["points"]
+    assert isinstance(points, list)
+    assert [item["text"] for item in points] == [row["excerpt"] for row in evidence.values()]
     assert (
         draft_evidence_selection(FixedAnswer(None), question, {"S2": evidence["S2"]})["status"]
         == "insufficient"
@@ -343,7 +343,9 @@ def test_compound_ebitda_answer_includes_reported_amount_item_and_units() -> Non
     )
     assert answer["status"] == "answered"
     assert answer["method"] == "evidence_check"
-    assert [item["text"] for item in answer["points"]] == [
+    points = answer["points"]
+    assert isinstance(points, list)
+    assert [item["text"] for item in points] == [
         evidence[key]["excerpt"] for key in ("S1", "S2", "S3")
     ]
 
