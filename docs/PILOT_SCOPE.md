@@ -106,6 +106,24 @@ and participating company's risk tolerance are known.
 - Known limitations and incidents
 - Recommended fixes and product-roadmap decision
 
+## Firm acceptance record
+
+Use one firm-approved workspace and a frozen answer key prepared independently of DealLens.
+The pilot sponsor confirms the permitted documents, intended review use, participants, and
+retention period. The deployment operator records the release digest, storage location, access
+test, monitoring owner, verified backup, and isolated restore result.
+
+Have a firm analyst complete upload, analysis, request tracking, and handoff through the UI.
+An independent reviewer then ties out the financial inputs, checks each material source and
+locator, resolves or records outstanding items, and releases the brief and exports. Record the
+expected result, observed result, evidence reference, disposition, and owner for each exception.
+Save the approved answer key and acceptance record in the firm's controlled workspace.
+
+Record the elapsed time, missed material issues, incorrect citations, missing-evidence
+dispositions, and any gaps in handoff or recovery against the success criteria above. The firm
+sponsor and independent reviewer record their decision for the tested release. Repeat the
+affected checks on any replacement release before sign-off.
+
 ## Exit decision
 
 At the end of the controlled pilot, the product owner and participating reviewers will choose one

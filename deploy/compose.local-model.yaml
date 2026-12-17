@@ -1,0 +1,20 @@
+services:
+  app:
+    environment:
+      MADD_LOCAL_MODEL_MANIFEST: /run/qualified-local-models.json
+      MADD_OLLAMA_ORIGIN: ${MADD_OLLAMA_ORIGIN:?set the approved private model endpoint}
+    networks:
+      backend: {}
+      pilot_model: {}
+    volumes:
+      - type: bind
+        source: ${MADD_QUALIFIED_MODEL_MANIFEST:?set the approved qualification manifest path}
+        target: /run/qualified-local-models.json
+        read_only: true
+        bind:
+          create_host_path: false
+
+networks:
+  pilot_model:
+    external: true
+    name: ${MADD_PILOT_MODEL_NETWORK:?set the approved isolated model network}

@@ -31,6 +31,25 @@ _QUESTION_WORDS = re.compile(
     re.IGNORECASE,
 )
 _WORKSTREAM_PREFERENCE = 0.03
+_DATE_QUESTION = re.compile(r"^\s*when\b|\b(?:what|which) date\b", re.I)
+_CONDITION_QUESTION = re.compile(
+    r"\b(?:closing conditions?|conditions? (?:of|to|for|before)|"
+    r"(?:had|has|have|needs?) to .{1,45} before)\b",
+    re.I,
+)
+_DATE_EVIDENCE = re.compile(
+    r"\b(?:\d{4}-\d{2}-\d{2}|"
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    r"\.?\s+\d{1,2},?\s+\d{4})\b",
+    re.I,
+)
+_CONDITION_EVIDENCE = re.compile(
+    r"\b(?:conditional on|condition precedent|subject to (?:the )?complet\w*|"
+    r"(?:must|shall|will)\s+.{1,90}\s+(?:before|prior to|ahead of))\b",
+    re.I,
+)
+_ANSWER_FORM_PREFERENCE = 0.35
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,12 +127,21 @@ class HybridDiligenceRetriever:
         if preferred_workstream is None:
             ranked.sort(key=lambda item: (-item[0], item[3].chunk_id))
         else:
+            answer_form = (
+                _DATE_EVIDENCE
+                if _DATE_QUESTION.search(query)
+                else _CONDITION_EVIDENCE
+                if _CONDITION_QUESTION.search(query)
+                else None
+            )
             # Prefer workstream relevance without excluding better evidence elsewhere in the deal.
             ranked.sort(
                 key=lambda item: (
                     -(
                         item[0]
                         + _WORKSTREAM_PREFERENCE * (preferred_workstream in item[3].workstreams)
+                        + _ANSWER_FORM_PREFERENCE
+                        * (answer_form is not None and bool(answer_form.search(item[3].text)))
                     ),
                     item[3].source_path,
                     item[3].chunk_index,

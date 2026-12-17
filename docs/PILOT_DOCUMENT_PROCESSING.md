@@ -87,6 +87,13 @@ PDF table discovery is enabled for the pilot path. Extracted rows retain page, t
 context. CSV and XLSX rows continue to remain atomic, with sheet, row, cell-range, and header
 provenance. The parser never evaluates spreadsheet formulas or executes macros.
 
+Word contracts can be uploaded as `.docx`. The parser indexes main-body paragraphs, explicitly
+numbered clauses, headings, and table rows, with section, clause, or row citations when available.
+For page numbers, automatic list labels, or evidence in images, comments, footnotes, and headers,
+use a finalized PDF that includes those details. DealLens blocks
+tracked changes, embedded objects, and macros. The main-body XML limit is 16 MiB within the overall
+file limit.
+
 ## Durable processing report
 
 Every accepted document exposes:

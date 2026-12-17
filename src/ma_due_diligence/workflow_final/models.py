@@ -342,6 +342,8 @@ def citation_from_evidence(evidence: EvidenceReference) -> ReportCitation:
         locators.append("pages " + ",".join(str(value) for value in evidence.page_numbers))
     if evidence.section:
         locators.append(f"section {evidence.section}")
+    if evidence.clause_number:
+        locators.append(f"clause {evidence.clause_number}")
     if evidence.table:
         locators.append(f"table {evidence.table}")
     if evidence.sheet_name:

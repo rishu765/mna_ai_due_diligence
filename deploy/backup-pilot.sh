@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# != 2 )); then
-  echo "Usage: bash deploy/backup-pilot.sh /absolute/path/to/.env.pilot /approved/replica-mount" >&2
+if (( $# < 2 || $# > 3 )) || [[ ${3:-} != "" && ${3:-} != --local-model ]]; then
+  echo "Usage: bash deploy/backup-pilot.sh /absolute/path/to/.env.pilot /approved/replica-mount [--local-model]" >&2
   exit 2
 fi
 
@@ -15,6 +15,9 @@ if ! mountpoint -q -- "$replica_mount"; then
 fi
 export MADD_BACKUP_REPLICA_MOUNT="$replica_mount"
 compose=(docker compose --env-file "$env_file" -f "$deploy_dir/compose.yaml")
+if [[ ${3:-} == --local-model ]]; then
+  compose+=(-f "$deploy_dir/compose.local-model.yaml")
+fi
 replicated=("${compose[@]}" -f "$deploy_dir/compose.backup-replica.yaml" --profile ops)
 
 exec 9>"${env_file}.backup.lock"

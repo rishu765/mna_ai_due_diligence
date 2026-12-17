@@ -37,7 +37,7 @@ from ma_due_diligence.vdr.models import (
 )
 from ma_due_diligence.vdr.parsing import VdrDocumentParser
 
-_SUPPORTED = {".pdf", ".txt", ".md", ".markdown", ".csv", ".xlsx", ".html", ".htm"}
+_SUPPORTED = {".pdf", ".txt", ".md", ".markdown", ".csv", ".xlsx", ".docx", ".html", ".htm"}
 _VERSION_PATTERN = re.compile(r"(?:^|[_\s-])(v\d+(?:\.\d+)?|revised|draft|final)(?:$|[_\s-])", re.I)
 _PERIOD_PATTERN = re.compile(r"(?:^|[^a-z0-9])(FY\s*20\d{2}|20\d{2})(?:$|[^a-z0-9])", re.I)
 

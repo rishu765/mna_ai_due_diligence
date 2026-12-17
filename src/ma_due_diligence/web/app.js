@@ -620,7 +620,7 @@
       ? `<div class="document-list">${state.documents.map(documentRow).join("")}</div>`
       : empty("▤", "No pilot documents uploaded", "Upload supported PDF, XLSX, CSV, TXT, Markdown, or HTML files. Each file is validated, screened, encrypted, parsed, and retained with a visible status.");
     pageContent.innerHTML = `
-      <div class="page-heading"><div><h2>${isEquity ? "Public document library" : "Virtual data room"}</h2><p>${isEquity ? "Encrypted document inventory and processing status." : "Add files here and check their status before opening Analysis."}</p></div><div><button class="button button-primary" id="choose-documents" type="button">Upload documents</button><input id="document-upload" type="file" multiple hidden accept=".pdf,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" /></div></div>
+      <div class="page-heading"><div><h2>${isEquity ? "Public document library" : "Virtual data room"}</h2><p>${isEquity ? "Encrypted document inventory and processing status." : "Add files here and check their status before opening Analysis."}</p></div><div><button class="button button-primary" id="choose-documents" type="button">Upload documents</button><input id="document-upload" type="file" multiple hidden accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.markdown,.html,.htm" /></div></div>
       <div class="stats">${stat("Uploaded", state.documents.length)}${stat("Indexed", indexed)}${stat("Exceptions", exceptions)}${stat("Maximum file", "50 MB")}</div>
       <p id="upload-progress" class="muted" aria-live="polite"></p>
       ${rows}`;

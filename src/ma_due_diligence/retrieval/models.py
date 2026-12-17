@@ -158,4 +158,5 @@ def evidence_from_chunk(chunk: DiligenceChunk) -> EvidenceReference:
         retrieval_context="hybrid VDR retrieval",
         sheet_name=chunk.sheet_name,
         cell_range=chunk.cell_range,
+        clause_number=chunk.clause_number,
     )

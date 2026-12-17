@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
+from ma_due_diligence.api.pilot_documents import LocalContentScanner, UploadPolicy
 from ma_due_diligence.domain import DiligenceWorkstream, DocumentType, EntityReference, ParseStatus
+from ma_due_diligence.retrieval.models import evidence_from_chunk
 from ma_due_diligence.vdr.ingestion import VdrIngestionPipeline, manifest_from_json
 from ma_due_diligence.vdr.models import (
     DocumentFormat,
@@ -17,6 +20,7 @@ from ma_due_diligence.vdr.models import (
     VdrManifest,
 )
 from ma_due_diligence.vdr_fixtures import create_fixture_vdr
+from ma_due_diligence.workflow_final.models import citation_from_evidence
 
 
 @pytest.fixture
@@ -52,6 +56,58 @@ def test_folder_and_explicit_list_ingestion(fixture_root: Path) -> None:
     assert len(folder.documents) == 10
     assert len(explicit.documents) == 1
     assert explicit.documents[0].document.engagement_id == "eng-list"
+
+
+def test_word_contract_indexes_clause_and_table_with_provenance(tmp_path: Path) -> None:
+    path = tmp_path / "contract.docx"
+    _word_fixture(
+        path,
+        """
+        <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+          <w:r><w:t>Acquisition consent</w:t></w:r></w:p>
+        <w:p><w:r><w:t xml:space="preserve">7. Prior </w:t></w:r>
+          <w:r><w:t>written consent is required.</w:t></w:r></w:p>
+        <w:tbl>
+          <w:tr><w:tc><w:p><w:r><w:t>Metric</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>FY2025 (USDm)</w:t></w:r></w:p></w:tc></w:tr>
+          <w:tr><w:tc><w:p><w:r><w:t>EBITDA</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>14</w:t></w:r></w:p></w:tc></w:tr>
+        </w:tbl>
+        """,
+    )
+    corpus = VdrIngestionPipeline().ingest(IngestionRequest("word", files=(path,)))
+    (document,) = corpus.documents
+    assert document.document.parse_status is ParseStatus.PARSED
+    clause = next(chunk for chunk in document.chunks if chunk.clause_number == "7")
+    assert clause.section == "Acquisition consent"
+    assert "Prior written consent is required." in clause.text
+    assert not clause.page_numbers
+    assert "clause 7" in citation_from_evidence(evidence_from_chunk(clause)).locator
+    row = next(chunk for chunk in document.chunks if chunk.row_numbers == (2,))
+    assert row.table_id == "docx-e3"
+    assert "Headers: Metric | FY2025 (USDm)\nEBITDA | 14" in row.text
+
+
+def test_word_rejects_unresolved_revisions_and_screens_embedded_objects(tmp_path: Path) -> None:
+    path = tmp_path / "unfinalized.docx"
+    _word_fixture(path, "<w:p><w:ins><w:r><w:t>Draft consent</w:t></w:r></w:ins></w:p>")
+    corpus = VdrIngestionPipeline().ingest(IngestionRequest("word", files=(path,)))
+    assert not corpus.chunks
+    assert any("tracked changes" in issue.message for issue in corpus.issues)
+    with ZipFile(path, "a") as archive:
+        archive.writestr("word/embeddings/oleObject.bin", b"synthetic")
+    scan = LocalContentScanner(UploadPolicy()).scan(path.name, path.read_bytes())
+    assert not scan.clean
+    assert "active_word_content" in scan.findings
+
+
+def _word_fixture(path: Path, body: str) -> None:
+    with ZipFile(path, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f"<w:body>{body}</w:body></w:document>",
+        )
 
 
 def test_document_and_workstream_classification(vdr_corpus: VdrCorpus) -> None:

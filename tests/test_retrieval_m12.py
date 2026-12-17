@@ -236,6 +236,51 @@ def test_retrieval_benchmark(
     assert report.table_hit_at_k == 1.0
 
 
+@pytest.mark.parametrize(
+    ("question", "reference", "evidence"),
+    [
+        (
+            "When did Horizon officially complete the Redwood acquisition?",
+            "Horizon officially completed the Redwood acquisition. Redwood acquisition update.",
+            "Horizon officially completed the Redwood acquisition | Oct 13, 2023",
+        ),
+        (
+            "What divestment agreement had to complete before the Redwood deal closed?",
+            "Redwood deal decision regarding completion before closing and divestment agreement.",
+            "Consent to the Redwood deal is conditional on the Cedar divestment agreement.",
+        ),
+    ],
+)
+def test_user_question_prefers_passage_containing_date_or_condition(
+    question: str, reference: str, evidence: str
+) -> None:
+    base = _minimal_chunk()
+    passages = (
+        replace(base, text=reference),
+        replace(base, chunk_id="evidence", text=evidence, content_fingerprint="evidence"),
+        replace(
+            base,
+            chunk_id="background",
+            text=f"{reference} Background.",
+            content_fingerprint="background",
+        ),
+    )
+    index = InMemoryDiligenceIndex(DeterministicHashEmbedder())
+    index.index(passages)
+    results = (
+        HybridDiligenceRetriever(index)
+        .retrieve(
+            question,
+            filters=RetrievalFilters(base.engagement_id),
+            top_k=2,
+            preferred_workstream=DiligenceWorkstream.FINANCIAL,
+        )
+        .results
+    )
+    passage = next(result for result in results if result.text == evidence)
+    assert passage.evidence.chunk_id == "evidence"
+
+
 def _minimal_chunk() -> DiligenceChunk:
     return DiligenceChunk(
         "chunk-1",
