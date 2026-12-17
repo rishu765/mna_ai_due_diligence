@@ -131,7 +131,9 @@ Compose command. The operator supplies `MADD_PILOT_MODEL_NETWORK` for a pre-crea
 Docker network shared only by the app and model service, `MADD_OLLAMA_ORIGIN` for that service's
 private address, and `MADD_QUALIFIED_MODEL_MANIFEST` for the approved read-only manifest. Keep the
 model port unpublished and confirm that the installed model digest matches the manifest. Approve
-the model separately for each pilot deal before testing Auto.
+the model separately for each pilot deal before testing Auto. Pass `--local-model` as the third
+argument to the scheduled `deploy/backup-pilot.sh` command so the app restarts with the same
+model configuration after a maintenance backup.
 
 ## Backup schedule and custody
 
