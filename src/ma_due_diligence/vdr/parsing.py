@@ -7,6 +7,8 @@ import unicodedata
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, cast
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import pymupdf
 from openpyxl import load_workbook
@@ -22,6 +24,11 @@ from ma_due_diligence.vdr.models import (
 )
 
 _CLAUSE_PATTERN = __import__("re").compile(r"^(?P<number>\d+(?:\.\d+)*)[.)]?\s+(?P<body>.+)")
+_WORD_NAMESPACES = (
+    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+    "http://purl.oclc.org/ooxml/wordprocessingml/main",
+)
+_WORD_BODY_LIMIT = 16 * 1024 * 1024
 
 
 def normalize_source_text(text: str) -> str:
@@ -57,6 +64,8 @@ class VdrDocumentParser:
                 return self._csv(path, document)
             if suffix == ".xlsx":
                 return self._xlsx(path, document)
+            if suffix == ".docx":
+                return self._docx(path, document)
             if suffix in {".html", ".htm"}:
                 return self._html(path, document)
         except DocumentParseError:
@@ -245,6 +254,86 @@ class VdrDocumentParser:
             raise DocumentParseError("workbook contains no populated cells")
         return ParsedVdrDocument(document, DocumentFormat.XLSX, tuple(elements), None)
 
+    def _docx(self, path: Path, document: VdrDocument) -> ParsedVdrDocument:
+        with ZipFile(path) as archive:
+            with archive.open("word/document.xml") as handle:
+                payload = handle.read(_WORD_BODY_LIMIT + 1)
+            auxiliary = any(
+                name.startswith(("word/header", "word/footer", "word/footnotes", "word/endnotes"))
+                for name in archive.namelist()
+            )
+        if len(payload) > _WORD_BODY_LIMIT:
+            raise DocumentParseError("Word body XML exceeds the 16 MiB limit")
+        xml = payload.decode("utf-8-sig")
+        if "<!DOCTYPE" in xml or "<!ENTITY" in xml or "\0" in xml:
+            raise DocumentParseError("Word body contains an unsupported XML declaration")
+        root = ElementTree.fromstring(xml)
+        ns = next(
+            (f"{{{uri}}}" for uri in _WORD_NAMESPACES if root.tag == f"{{{uri}}}document"), ""
+        )
+        body = root.find(f"{ns}body") if ns else None
+        if body is None:
+            raise DocumentParseError("Word document is missing its main body")
+        revision_tags = {
+            f"{ns}{tag}"
+            for tag in (
+                "ins",
+                "del",
+                "moveFrom",
+                "moveTo",
+                "moveFromRangeStart",
+                "moveToRangeStart",
+            )
+        }
+        if any(node.tag in revision_tags or node.tag.endswith("PrChange") for node in body.iter()):
+            raise DocumentParseError("Accept or reject all tracked changes before uploading Word")
+        elements: list[ParsedElement] = []
+        section: str | None = None
+        skipped = auxiliary
+        for index, block in enumerate(body, start=1):
+            block_id = f"docx-e{index}"
+            if block.tag == f"{ns}tbl":
+                elements.extend(_word_rows(block, ns, block_id, section))
+                continue
+            if block.tag != f"{ns}p":
+                skipped |= block.tag != f"{ns}sectPr"
+                continue
+            text = _word_text(block, ns)
+            if not text:
+                continue
+            style = block.find(f"{ns}pPr/{ns}pStyle")
+            styled_heading = style is not None and style.get(f"{ns}val", "").casefold().startswith(
+                "heading"
+            )
+            clause = _CLAUSE_PATTERN.match(text)
+            kind = ElementKind.PARAGRAPH
+            if styled_heading:
+                section = text
+                kind = ElementKind.HEADING
+            elif clause:
+                kind = ElementKind.CLAUSE
+            elements.append(
+                ParsedElement(
+                    block_id,
+                    kind,
+                    text,
+                    section=section,
+                    clause_number=clause.group("number") if clause else None,
+                )
+            )
+        skipped |= any(
+            node.tag in {f"{ns}drawing", f"{ns}pict", f"{ns}sdt", f"{ns}object", f"{ns}altChunk"}
+            for node in body.iter()
+        )
+        if not elements:
+            raise DocumentParseError("Word body contains no readable paragraphs or table rows")
+        warnings = (
+            ("Word indexing covers main-body text and tables. Some content was skipped.",)
+            if skipped
+            else ()
+        )
+        return ParsedVdrDocument(document, DocumentFormat.DOCX, tuple(elements), None, warnings)
+
     def _html(self, path: Path, document: VdrDocument) -> ParsedVdrDocument:
         try:
             raw = path.read_text(encoding="utf-8")
@@ -259,6 +348,49 @@ class VdrDocumentParser:
         if not parser.elements:
             raise DocumentParseError("HTML contains no readable content")
         return ParsedVdrDocument(document, DocumentFormat.HTML, tuple(parser.elements), None)
+
+
+def _word_text(paragraph: ElementTree.Element, ns: str) -> str:
+    pieces = []
+    for child in paragraph:
+        runs = (child,) if child.tag == f"{ns}r" else child.findall(f"{ns}r")
+        for run in runs:
+            for part in run:
+                if part.tag == f"{ns}t":
+                    pieces.append(part.text or "")
+                elif part.tag in {f"{ns}tab", f"{ns}br", f"{ns}cr"}:
+                    pieces.append(" ")
+    return " ".join(normalize_source_text("".join(pieces)).split())
+
+
+def _word_rows(
+    table: ElementTree.Element, ns: str, table_id: str, section: str | None
+) -> list[ParsedElement]:
+    elements = []
+    header: str | None = None
+    for row_number, row in enumerate(table.findall(f"{ns}tr"), start=1):
+        cells = [
+            " ".join(filter(None, (_word_text(p, ns) for p in cell.findall(f"{ns}p"))))
+            for cell in row.findall(f"{ns}tc")
+        ]
+        if not any(cells):
+            continue
+        text = " | ".join(cells)
+        elements.append(
+            ParsedElement(
+                f"{table_id}-r{row_number}",
+                ElementKind.TABLE_ROW,
+                text,
+                section=section,
+                table_id=table_id,
+                row_number=row_number,
+                cell_range=f"row:{row_number};columns:{len(cells)}",
+                nearby_context=header,
+            )
+        )
+        if header is None:
+            header = text
+    return elements
 
 
 def _structured_text_elements(

@@ -45,6 +45,11 @@ _SUPPORTED: Final = {
         "application/zip",
         "application/octet-stream",
     },
+    ".docx": {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/zip",
+        "application/octet-stream",
+    },
     ".html": {"text/html", "application/xhtml+xml", "application/octet-stream"},
     ".htm": {"text/html", "application/xhtml+xml", "application/octet-stream"},
 }
@@ -62,6 +67,7 @@ _DANGEROUS_ARCHIVE_SUFFIXES: Final = {
 _BATCH_PATTERN: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 _EICAR: Final = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!"
 _MALWARE_ENGINE_SUFFIX: Final = "+clamav"
+_OFFICE_SUFFIXES: Final = frozenset({".xlsx", ".docx"})
 
 
 class UploadRejectedError(ValueError):
@@ -97,11 +103,12 @@ class LocalContentScanner:
             findings.append("eicar_test_signature")
         if content.startswith(b"MZ"):
             findings.append("windows_executable_header")
-        if Path(filename).suffix.casefold() == ".xlsx":
-            findings.extend(self._xlsx_findings(content))
+        suffix = Path(filename).suffix.casefold()
+        if suffix in _OFFICE_SUFFIXES:
+            findings.extend(self._office_findings(suffix, content))
         return ScanResult("madd-local-content-screen-v1", not findings, tuple(findings))
 
-    def _xlsx_findings(self, content: bytes) -> list[str]:
+    def _office_findings(self, suffix: str, content: bytes) -> list[str]:
         findings: list[str] = []
         try:
             from io import BytesIO
@@ -114,13 +121,16 @@ class LocalContentScanner:
                 if expanded > self._policy.maximum_uncompressed_bytes:
                     findings.append("archive_expansion_limit_exceeded")
                 for item in entries:
-                    path = Path(item.filename.casefold())
+                    name = item.filename.replace("\\", "/").casefold()
+                    path = Path(name)
                     if path.name == "vbaproject.bin":
                         findings.append("office_macro_content")
+                    if suffix == ".docx" and name.startswith(("word/embeddings/", "word/activex/")):
+                        findings.append("active_word_content")
                     if path.suffix in _DANGEROUS_ARCHIVE_SUFFIXES:
                         findings.append(f"active_archive_content:{path.suffix}")
         except (OSError, zipfile.BadZipFile):
-            findings.append("invalid_xlsx_container")
+            findings.append(f"invalid_{suffix[1:]}_container")
         return findings
 
 
@@ -621,25 +631,31 @@ def _validate_upload(
 def _validate_magic(suffix: str, content: bytes) -> None:
     if suffix == ".pdf" and not content.lstrip().startswith(b"%PDF-"):
         raise UploadRejectedError("signature_mismatch", "File contents are not a PDF.")
-    if suffix == ".xlsx":
+    if suffix in _OFFICE_SUFFIXES:
+        label = suffix[1:].upper()
         if not content.startswith(b"PK"):
             raise UploadRejectedError(
-                "signature_mismatch", "File contents are not an XLSX archive."
+                "signature_mismatch", f"File contents are not an {label} archive."
             )
         try:
             from io import BytesIO
 
             with zipfile.ZipFile(BytesIO(content)) as archive:
                 names = {name.casefold() for name in archive.namelist()}
-            if "[content_types].xml" not in names or not any(
-                name.startswith("xl/") for name in names
-            ):
+            has_main_part = (
+                "word/document.xml" in names
+                if suffix == ".docx"
+                else any(name.startswith("xl/") for name in names)
+            )
+            if "[content_types].xml" not in names or not has_main_part:
                 raise UploadRejectedError(
-                    "signature_mismatch", "Archive does not contain an XLSX workbook."
+                    "signature_mismatch", f"Archive does not contain an {label} document."
                 )
         except zipfile.BadZipFile as error:
-            raise UploadRejectedError("signature_mismatch", "XLSX archive is invalid.") from error
-    if suffix not in {".pdf", ".xlsx"}:
+            raise UploadRejectedError(
+                "signature_mismatch", f"{label} archive is invalid."
+            ) from error
+    if suffix != ".pdf" and suffix not in _OFFICE_SUFFIXES:
         if b"\x00" in content[:8192]:
             raise UploadRejectedError("binary_text_file", "Text document contains binary data.")
         try:

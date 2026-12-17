@@ -524,6 +524,7 @@ class EvidenceReference:
     span_end: int | None = None
     period: FinancialPeriod | None = None
     retrieval_context: str | None = None
+    clause_number: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "evidence_id", _text(self.evidence_id, "evidence_id"))
@@ -543,6 +544,7 @@ class EvidenceReference:
             raise DomainValidationError("page_numbers must be positive")
         for name in (
             "section",
+            "clause_number",
             "table",
             "row",
             "column",

@@ -23,6 +23,7 @@ class DocumentFormat(StrEnum):
     MARKDOWN = "markdown"
     CSV = "csv"
     XLSX = "xlsx"
+    DOCX = "docx"
     HTML = "html"
 
 

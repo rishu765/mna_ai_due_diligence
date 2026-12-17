@@ -109,13 +109,22 @@ Configure an independent HTTPS monitor, not a process inside the same host:
 | Release | `GET /version` after deployment | SHA/environment mismatch |
 | TLS | Certificate expiry | Less than 21 days |
 | Container | Restart/health status | Unplanned restart or unhealthy |
-| Disk | Data and backup volume use | Warning at 70%, critical at 85% |
+| Disk | Data, backup, backup scratch, and replica volume use | Warning at 70%, critical at 85% |
 | Backup | Latest verified archive timestamp | Older than 26 hours |
 | Login | Repeated `429`/authentication failures | Material unexplained increase |
 
 Caddy emits JSON access logs to standard output. Tokens stay in the Authorization header and must
 never be copied into log enrichment, URLs, analytics, or support screenshots. Set log retention and
 access according to the pilot data policy.
+
+## Local model capacity
+
+The app defaults to a 2 GiB container limit, which is suitable for the evidence-only workflow.
+Auto checks available RAM against each approved model's qualification and respects the container
+limit. When enabling a local model, set `MADD_APP_MEMORY_LIMIT` on the approved host to leave
+headroom above the model's requirement after application usage. Reserve separate capacity for the
+model process and parser workers. Verify the actual Auto selection and a cited answer with the app
+and parser under representative load before setting a pilot model default.
 
 ## Backup schedule and custody
 
@@ -129,6 +138,16 @@ The command creates a consistent encrypted archive, verifies it immediately, and
 `MADD_BACKUP_RETAIN_COUNT` safely named archives. Unrelated files are never removed. Copy verified
 encrypted archives from the backup volume to the approved off-host destination; apply an independent
 retention policy there. The backup key must be stored separately from both locations.
+
+The backup service stages SQLite snapshots and encrypted document copies on the dedicated
+`pilot_backup_scratch` volume. Put the Docker volume storage on firm-approved encrypted disk.
+Exclude scratch from independent snapshots and limit access to the backup operator. Allocate
+scratch for the largest projected workspace plus SQLite snapshot overhead. Allocate separate
+space for the retained archives and a full restore. Backup and verification also hold the
+compressed archive in memory, so measure peak memory, disk, and backup duration on the intended
+host with representative data before setting a workspace limit. After an interrupted job, inspect
+scratch for leftover `madd-backup-*` directories and remove them in an approved maintenance window
+after confirming the backup service has stopped.
 
 At least once before inviting reviewers, restore a selected archive into a **new** volume and data
 subdirectory, point a temporary isolated stack at that restored state, and verify `/ready`, database

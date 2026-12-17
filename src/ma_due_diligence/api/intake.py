@@ -18,7 +18,7 @@ from ma_due_diligence.vdr.models import DocumentFormat, ParsedElement, ParsedVdr
 MAX_PARSE_RESULT: Final = 8 * 1024 * 1024
 PARSE_TIMEOUT: Final = 90
 SUPPORTED_SUFFIXES: Final = frozenset(
-    {".pdf", ".txt", ".md", ".markdown", ".csv", ".xlsx", ".html", ".htm"}
+    {".pdf", ".txt", ".md", ".markdown", ".csv", ".xlsx", ".docx", ".html", ".htm"}
 )
 
 
