@@ -126,6 +126,13 @@ headroom above the model's requirement after application usage. Reserve separate
 model process and parser workers. Verify the actual Auto selection and a cited answer with the app
 and parser under representative load before setting a pilot model default.
 
+For a firm-approved local model service, add `-f deploy/compose.local-model.yaml` to the existing
+Compose command. The operator supplies `MADD_PILOT_MODEL_NETWORK` for a pre-created internal
+Docker network shared only by the app and model service, `MADD_OLLAMA_ORIGIN` for that service's
+private address, and `MADD_QUALIFIED_MODEL_MANIFEST` for the approved read-only manifest. Keep the
+model port unpublished and confirm that the installed model digest matches the manifest. Approve
+the model separately for each pilot deal before testing Auto.
+
 ## Backup schedule and custody
 
 Run the one-shot backup service after deployment and then daily during the pilot:
