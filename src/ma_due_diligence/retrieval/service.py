@@ -19,6 +19,12 @@ from ma_due_diligence.retrieval.models import (
     SourceEvidenceGroup,
     evidence_from_chunk,
 )
+from ma_due_diligence.retrieval.question_intent import (
+    asks_for_reported_ebitda_and_accepted_adjustment,
+    is_accepted_adjustment_row,
+    is_adjustment_units_header,
+    is_reported_ebitda_amount,
+)
 from ma_due_diligence.vdr.models import DiligenceChunk, IngestionIssue, IngestionIssueCode
 
 _VALUE_PATTERN = re.compile(
@@ -127,6 +133,7 @@ class HybridDiligenceRetriever:
         if preferred_workstream is None:
             ranked.sort(key=lambda item: (-item[0], item[3].chunk_id))
         else:
+            combined_financial_question = asks_for_reported_ebitda_and_accepted_adjustment(query)
             answer_form = (
                 _DATE_EVIDENCE
                 if _DATE_QUESTION.search(query)
@@ -142,6 +149,15 @@ class HybridDiligenceRetriever:
                         + _WORKSTREAM_PREFERENCE * (preferred_workstream in item[3].workstreams)
                         + _ANSWER_FORM_PREFERENCE
                         * (answer_form is not None and bool(answer_form.search(item[3].text)))
+                        + _ANSWER_FORM_PREFERENCE
+                        * (
+                            combined_financial_question
+                            and (
+                                is_reported_ebitda_amount(item[3].text)
+                                or is_accepted_adjustment_row(item[3].text)
+                                or is_adjustment_units_header(item[3].text)
+                            )
+                        )
                     ),
                     item[3].source_path,
                     item[3].chunk_index,

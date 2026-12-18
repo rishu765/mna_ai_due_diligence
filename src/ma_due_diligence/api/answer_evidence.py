@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from decimal import Decimal
+from pathlib import PurePath
 
 _SECTION = re.compile(r"\bsection\s+(\d+(?:\.\d+)*)\b", re.IGNORECASE)
 _AMENDS = re.compile(
@@ -30,6 +31,23 @@ _CONDITIONAL = re.compile(
     r"\b(?:if|unless|provided that|only after|until|assuming|subject to)\b", re.IGNORECASE
 )
 _NON_EXECUTED = re.compile(r"\b(?:draft|unsigned|unexecuted|template)\b", re.IGNORECASE)
+_REQUIREMENT_QUESTION = re.compile(r"\brequir(?:e|es|ed|ement|ements)\b", re.I)
+_CONSENT_REQUIREMENT = re.compile(
+    r"\b(?:consent|waiver)\s+(?:is\s+required|must\s+be\s+obtained)\b|"
+    r"\b(?:must|shall)\s+(?:obtain|secure)\s+(?:prior\s+|written\s+)*(?:consent|waiver)\b",
+    re.I,
+)
+_NO_CONSENT_REQUIREMENT = re.compile(
+    r"\b(?:consent|waiver)\s+(?:is\s+not\s+required|is\s+waived)\b|"
+    r"\b(?:does\s+not\s+require|no)\s+(?:prior\s+|written\s+)*(?:consent|waiver)\b",
+    re.I,
+)
+_NAMED_SOURCE = re.compile(
+    r"\bwhat\s+(?:does|did)\s+(?:the\s+)?(?P<name>[^?.,]{4,100}?)\s+"
+    r"(?:say|state|show|report|indicate)\b(?=\s+(?:about|on|regarding|for|that)\b|[?.]|$)",
+    re.I,
+)
+_DOCUMENT_KIND = re.compile(r"\b(?:report|schedule|statement|memo)\b", re.I)
 _YEAR = re.compile(r"\bFY\s*(20\d{2})\b", re.IGNORECASE)
 _FISCAL_LABEL = re.compile(
     r"\b(?:Q([1-4])\s+FY\s*(20\d{2})|FY\s*(20\d{2})(?:\s+Q([1-4]))?)\b",
@@ -67,6 +85,55 @@ def supports_consent_event(passage: str, filename: str) -> bool:
         and not _CONDITIONAL.search(passage)
         and not _NON_EXECUTED.search(f"{filename.replace('_', ' ')} {passage}")
     )
+
+
+def requested_consent_section(question: str) -> str | None:
+    section = _SECTION.search(question)
+    if section and _REQUIREMENT_QUESTION.search(question) and asks_for_consent_event(question):
+        return section[1]
+    return None
+
+
+def consent_section_evidence(
+    passages: dict[str, dict[str, str]], section: str
+) -> tuple[tuple[str, ...], str | None, bool]:
+    requirements: dict[str, str] = {}
+    positions = set()
+    execution = None
+    for key, value in passages.items():
+        quote = value["quote"]
+        if section not in _SECTION.findall(quote):
+            continue
+        required = bool(_CONSENT_REQUIREMENT.search(quote))
+        waived = bool(_NO_CONSENT_REQUIREMENT.search(quote))
+        if (required or waived) and not _NON_EXECUTED.search(
+            f"{value['filename'].replace('_', ' ')} {quote}"
+        ):
+            # Keep the competing language of distinct versions visible when it differs.
+            requirements.setdefault(" ".join(quote.casefold().split()), key)
+            positions.add(waived)
+        if execution is None and supports_consent_event(quote, value["filename"]):
+            execution = key
+    return tuple(requirements.values()), execution, len(positions) > 1
+
+
+def named_document(question: str) -> str | None:
+    match = _NAMED_SOURCE.search(question)
+    if match is None:
+        return None
+    name = _document_words(match["name"])
+    if len(name.split()) >= 3 and _DOCUMENT_KIND.search(name):
+        return name
+    return None
+
+
+def matches_named_document(name: str, filename: str) -> bool:
+    stem = PurePath(filename.replace("\\", "/")).stem
+    return f" {name} " in f" {_document_words(stem)} "
+
+
+def _document_words(value: str) -> str:
+    return " ".join(re.findall(r"[^\W_]+", value.casefold()))
 
 
 def matches_requested_fiscal_period(question: str, quote: str, filename: str) -> bool:

@@ -16,15 +16,26 @@ from pydantic import (
     model_validator,
 )
 
+from ma_due_diligence.retrieval.question_intent import (
+    asks_for_reported_ebitda_and_accepted_adjustment,
+    has_inline_adjustment_units,
+    is_accepted_adjustment_row,
+    is_adjustment_units_header,
+    is_reported_ebitda_amount,
+)
 from ma_due_diligence.specialists.models import QuestionEvidence
 from ma_due_diligence.workflow_final.models import citation_from_evidence
 
 from .answer_evidence import (
     amendment_pair,
     asks_for_consent_event,
+    consent_section_evidence,
     financial_conflict,
+    matches_named_document,
     matches_requested_fiscal_period,
     missing_evidence_reason,
+    named_document,
+    requested_consent_section,
     supports_consent_event,
 )
 from .pilot_rules import DealRuleFields, DealRulePolicyRequest, DealRuleRequest, rule_catalog
@@ -184,8 +195,11 @@ def draft_evidence_selection(
 ) -> dict[str, object]:
     """The model selects evidence IDs. DealLens supplies the verbatim answer text."""
     passages: dict[str, dict[str, str]] = {}
+    source_name = named_document(question)
     remaining = 7600
     for source_id, source in sources.items():
+        if source_name is not None and not matches_named_document(source_name, source["filename"]):
+            continue
         for index, line in enumerate(
             textwrap.wrap(
                 source["excerpt"],
@@ -223,7 +237,8 @@ def draft_evidence_selection(
             answer["method"] = "evidence_check"
         return answer
 
-    if asks_for_consent_event(question):
+    consent_section = requested_consent_section(question)
+    if consent_section is None and asks_for_consent_event(question):
         passages = {
             key: value
             for key, value in passages.items()
@@ -243,7 +258,12 @@ def draft_evidence_selection(
         if matches_requested_fiscal_period(question, value["quote"], value["filename"])
     }
     if not passages:
-        return result("insufficient", reason=missing_evidence_reason(question))
+        reason = (
+            "The retrieved passages do not establish the answer from the requested document."
+            if source_name
+            else missing_evidence_reason(question)
+        )
+        return result("insufficient", reason=reason)
     amendment = amendment_pair(question, passages, documents)
     if amendment is not None:
         return result(
@@ -257,6 +277,62 @@ def draft_evidence_selection(
             "conflicting",
             conflict,
             reason="Comparable retrieved passages give different values. Reconcile the figures before using either one.",
+        )
+    if consent_section is not None:
+        requirements, execution, dispute = consent_section_evidence(passages, consent_section)
+        if dispute or len(requirements) > 3:
+            return result(
+                "review_required",
+                requirements[:3],
+                reason="Verify which version of the consent clause applies before relying on this answer.",
+            )
+        if requirements and execution:
+            return result(
+                "answered",
+                (*requirements, execution),
+                reason="Separate passages establish the contractual requirement and the recorded consent outcome.",
+            )
+        return result(
+            "insufficient",
+            reason="The retrieved passages must establish both the clause requirement and whether consent was given.",
+        )
+    if asks_for_reported_ebitda_and_accepted_adjustment(question):
+        reported = next(
+            (key for key, value in passages.items() if is_reported_ebitda_amount(value["quote"])),
+            None,
+        )
+        adjustments = {
+            value["quote"]: key
+            for key, value in passages.items()
+            if is_accepted_adjustment_row(value["quote"])
+        }
+        # The unit and scale may be on a separate table header, so cite it alongside the item.
+        unit_headers: dict[tuple[str, str], dict[str, str]] = {}
+        for key, passage in passages.items():
+            quote = passage["quote"]
+            if is_adjustment_units_header(quote):
+                section = quote.splitlines()[0] if quote.startswith("Section:") else ""
+                unit_headers.setdefault((documents[key], section), {})[quote] = key
+        header_ids: set[str] = set()
+        all_units_known = True
+        for quote, key in adjustments.items():
+            if has_inline_adjustment_units(quote) or is_adjustment_units_header(quote):
+                continue
+            section = quote.splitlines()[0] if quote.startswith("Section:") else ""
+            headers = unit_headers.get((documents[key], section), {})
+            if len(headers) != 1:
+                all_units_known = False
+                break
+            header_ids.update(headers.values())
+        if reported and 0 < len(adjustments) <= 3 and all_units_known:
+            return result(
+                "answered",
+                (reported, *sorted(header_ids), *adjustments.values()),
+                reason="Separate passages establish reported EBITDA and the accepted adjustment items.",
+            )
+        return result(
+            "insufficient",
+            reason="The retrieved passages must establish reported EBITDA and identify the accepted adjustment items with their amounts, currency and scale.",
         )
     output = _generate(
         model,

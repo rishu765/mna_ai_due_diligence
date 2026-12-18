@@ -288,6 +288,120 @@ class TestRuntime(Ollama):
         return {"done_reason": "stop", "message": {"content": '{"source":"A1"}'}}
 
 
+def test_compound_contract_question_cites_requirement_and_execution() -> None:
+    evidence = {
+        "S1": {
+            "filename": "agreement.txt",
+            "locator": "7",
+            "excerpt": "Section 7. Consent is required before a change of control.",
+        },
+        "S2": {
+            "filename": "signed-consent.txt",
+            "locator": "1",
+            "excerpt": "The customer hereby consents under Section 7.",
+        },
+    }
+    question = "What does Section 7 require, and has consent been granted?"
+    answer = draft_evidence_selection(FixedAnswer(None), question, evidence)
+    assert answer["status"] == "answered"
+    assert answer["method"] == "evidence_check"
+    points = answer["points"]
+    assert isinstance(points, list)
+    assert [item["text"] for item in points] == [row["excerpt"] for row in evidence.values()]
+    assert (
+        draft_evidence_selection(FixedAnswer(None), question, {"S2": evidence["S2"]})["status"]
+        == "insufficient"
+    )
+    evidence["S3"] = {
+        "filename": "second-version.txt",
+        "locator": "7",
+        "excerpt": "Section 7. Consent is not required for a change of control.",
+    }
+    assert (
+        draft_evidence_selection(FixedAnswer(None), question, evidence)["status"]
+        == "review_required"
+    )
+
+
+def test_compound_ebitda_answer_includes_reported_amount_item_and_units() -> None:
+    evidence = {
+        f"S{i}": {"filename": "adjustments.md", "locator": str(i), "excerpt": line}
+        for i, line in enumerate(
+            (
+                "FY2025 reported EBITDA was USD 14.00 million.",
+                "Section: FY2025 EBITDA adjustments\n| Item | Add-back (USD m) | Assessment |",
+                "Section: FY2025 EBITDA adjustments\n| Migration cost | 1.00 | Accepted |",
+                "Section: FY2025 EBITDA adjustments\n| Rent | 2.00 | Rejected |",
+            ),
+            1,
+        )
+    }
+    answer = draft_evidence_selection(
+        FixedAnswer(None),
+        "What was FY2025 reported EBITDA and what adjustment did diligence accept?",
+        evidence,
+    )
+    assert answer["status"] == "answered"
+    assert answer["method"] == "evidence_check"
+    points = answer["points"]
+    assert isinstance(points, list)
+    assert [item["text"] for item in points] == [
+        evidence[key]["excerpt"] for key in ("S1", "S2", "S3")
+    ]
+    assert (
+        draft_evidence_selection(
+            FixedAnswer(None),
+            "What was FY2025 reported EBITDA and what adjustment did diligence accept?",
+            {key: row for key, row in evidence.items() if key != "S2"},
+        )["status"]
+        == "insufficient"
+    )
+
+
+def test_question_about_named_report_uses_only_that_report() -> None:
+    evidence = {
+        "S1": {"filename": "management.txt", "locator": "1", "excerpt": "No concentration issue."},
+        "S2": {
+            "filename": "03_customer_sales_report_FY2025.md",
+            "locator": "2",
+            "excerpt": "Largest customer accounts for 35% of FY2025 revenue.",
+        },
+    }
+
+    class ReportOnly:
+        def generate(self, request: StructuredModelRequest) -> object:
+            assert request.context["passages"] == {"S2.1": evidence["S2"]["excerpt"]}
+            return {"status": "answered", "selections": ["S2.1"]}
+
+    question = "What does the customer sales report say about concentration?"
+    assert draft_evidence_selection(ReportOnly(), question, evidence)["status"] == "answered"
+    assert (
+        draft_evidence_selection(FixedAnswer(None), question, {"S1": evidence["S1"]})["status"]
+        == "insufficient"
+    )
+
+
+def test_contract_question_keeps_related_continuity_evidence() -> None:
+    evidence = {
+        "S1": {
+            "filename": "orion_supplier_contract.txt",
+            "locator": "7",
+            "excerpt": "Orion supplies a sole-source alloy.",
+        },
+        "S2": {
+            "filename": "supplier_continuity_plan.txt",
+            "locator": "1",
+            "excerpt": "A signed contingency plan provides backup inventory.",
+        },
+    }
+    answer = draft_evidence_selection(
+        FixedAnswer({"status": "answered", "selections": ["S1.1", "S2.1"]}),
+        "What does the Orion supplier contract say about continuity?",
+        evidence,
+    )
+    assert answer["status"] == "answered"
+
+
 def test_picker_checks_build_memory_and_persists_per_user(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
