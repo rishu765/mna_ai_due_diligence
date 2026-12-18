@@ -313,7 +313,7 @@ def draft_evidence_selection(
             if is_adjustment_units_header(quote):
                 section = quote.splitlines()[0] if quote.startswith("Section:") else ""
                 unit_headers.setdefault((documents[key], section), {})[quote] = key
-        header_ids = set()
+        header_ids: set[str] = set()
         all_units_known = True
         for quote, key in adjustments.items():
             if has_inline_adjustment_units(quote) or is_adjustment_units_header(quote):
