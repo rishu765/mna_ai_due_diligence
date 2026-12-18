@@ -18,6 +18,7 @@ from pydantic import (
 
 from ma_due_diligence.retrieval.question_intent import (
     asks_for_reported_ebitda_and_accepted_adjustment,
+    has_inline_adjustment_units,
     is_accepted_adjustment_row,
     is_adjustment_units_header,
     is_reported_ebitda_amount,
@@ -306,21 +307,32 @@ def draft_evidence_selection(
             if is_accepted_adjustment_row(value["quote"])
         }
         # The unit and scale may be on a separate table header, so cite it alongside the item.
-        adjustment_documents = {documents[key] for key in adjustments.values()}
-        unit_headers = {
-            documents[key]: key
-            for key, value in passages.items()
-            if documents[key] in adjustment_documents and is_adjustment_units_header(value["quote"])
-        }
-        if reported and 0 < len(adjustments) <= 3:
+        unit_headers: dict[tuple[str, str], dict[str, str]] = {}
+        for key, passage in passages.items():
+            quote = passage["quote"]
+            if is_adjustment_units_header(quote):
+                section = quote.splitlines()[0] if quote.startswith("Section:") else ""
+                unit_headers.setdefault((documents[key], section), {})[quote] = key
+        header_ids = set()
+        all_units_known = True
+        for quote, key in adjustments.items():
+            if has_inline_adjustment_units(quote) or is_adjustment_units_header(quote):
+                continue
+            section = quote.splitlines()[0] if quote.startswith("Section:") else ""
+            headers = unit_headers.get((documents[key], section), {})
+            if len(headers) != 1:
+                all_units_known = False
+                break
+            header_ids.update(headers.values())
+        if reported and 0 < len(adjustments) <= 3 and all_units_known:
             return result(
                 "answered",
-                (reported, *unit_headers.values(), *adjustments.values()),
+                (reported, *sorted(header_ids), *adjustments.values()),
                 reason="Separate passages establish reported EBITDA and the accepted adjustment items.",
             )
         return result(
             "insufficient",
-            reason="The retrieved passages must establish reported EBITDA and identify the accepted adjustment items with their amounts.",
+            reason="The retrieved passages must establish reported EBITDA and identify the accepted adjustment items with their amounts, currency and scale.",
         )
     output = _generate(
         model,

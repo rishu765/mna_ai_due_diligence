@@ -19,6 +19,11 @@ _TABLE_UNITS = re.compile(
     r"(?:\s*(?:m|mn|k|millions?|thousands?))?\)",
     re.I,
 )
+_INLINE_ADJUSTMENT_UNITS = re.compile(
+    r"^\s*\|\s*[^|\n]+\|\s*(?:(?:USD|GBP|EUR)\s+|[£$€])[+-]?\d[\d,.]*"
+    r"\s*(?:millions?|mn|m|thousands?|k)\s*\|",
+    re.I | re.M,
+)
 _REPORTED_AMOUNT = re.compile(
     r"\b(?:reported\s+(?:FY\s*20\d{2}\s+)?EBITDA|FY\s*20\d{2}\s+reported\s+EBITDA)"
     r"\s*(?:(?:of|was|is)\s+|[:=]\s*)?(?:[A-Z]{3}\s+|[£$€])\s*[+-]?\d",
@@ -45,3 +50,7 @@ def is_accepted_adjustment_row(passage: str) -> bool:
 
 def is_adjustment_units_header(passage: str) -> bool:
     return bool(_TABLE_UNITS.search(passage))
+
+
+def has_inline_adjustment_units(passage: str) -> bool:
+    return bool(_INLINE_ADJUSTMENT_UNITS.search(passage))

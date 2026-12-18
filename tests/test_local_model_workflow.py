@@ -348,6 +348,14 @@ def test_compound_ebitda_answer_includes_reported_amount_item_and_units() -> Non
     assert [item["text"] for item in points] == [
         evidence[key]["excerpt"] for key in ("S1", "S2", "S3")
     ]
+    assert (
+        draft_evidence_selection(
+            FixedAnswer(None),
+            "What was FY2025 reported EBITDA and what adjustment did diligence accept?",
+            {key: row for key, row in evidence.items() if key != "S2"},
+        )["status"]
+        == "insufficient"
+    )
 
 
 def test_question_about_named_report_uses_only_that_report() -> None:
@@ -371,6 +379,27 @@ def test_question_about_named_report_uses_only_that_report() -> None:
         draft_evidence_selection(FixedAnswer(None), question, {"S1": evidence["S1"]})["status"]
         == "insufficient"
     )
+
+
+def test_contract_question_keeps_related_continuity_evidence() -> None:
+    evidence = {
+        "S1": {
+            "filename": "orion_supplier_contract.txt",
+            "locator": "7",
+            "excerpt": "Orion supplies a sole-source alloy.",
+        },
+        "S2": {
+            "filename": "supplier_continuity_plan.txt",
+            "locator": "1",
+            "excerpt": "A signed contingency plan provides backup inventory.",
+        },
+    }
+    answer = draft_evidence_selection(
+        FixedAnswer({"status": "answered", "selections": ["S1.1", "S2.1"]}),
+        "What does the Orion supplier contract say about continuity?",
+        evidence,
+    )
+    assert answer["status"] == "answered"
 
 
 def test_picker_checks_build_memory_and_persists_per_user(

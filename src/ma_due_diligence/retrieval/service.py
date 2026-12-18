@@ -22,6 +22,7 @@ from ma_due_diligence.retrieval.models import (
 from ma_due_diligence.retrieval.question_intent import (
     asks_for_reported_ebitda_and_accepted_adjustment,
     is_accepted_adjustment_row,
+    is_adjustment_units_header,
     is_reported_ebitda_amount,
 )
 from ma_due_diligence.vdr.models import DiligenceChunk, IngestionIssue, IngestionIssueCode
@@ -154,6 +155,7 @@ class HybridDiligenceRetriever:
                             and (
                                 is_reported_ebitda_amount(item[3].text)
                                 or is_accepted_adjustment_row(item[3].text)
+                                or is_adjustment_units_header(item[3].text)
                             )
                         )
                     ),

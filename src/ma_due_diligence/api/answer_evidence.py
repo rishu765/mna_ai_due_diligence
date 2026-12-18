@@ -47,7 +47,7 @@ _NAMED_SOURCE = re.compile(
     r"(?:say|state|show|report|indicate)\b(?=\s+(?:about|on|regarding|for|that)\b|[?.]|$)",
     re.I,
 )
-_DOCUMENT_KIND = re.compile(r"\b(?:report|schedule|statement|contract|agreement|memo)\b", re.I)
+_DOCUMENT_KIND = re.compile(r"\b(?:report|schedule|statement|memo)\b", re.I)
 _YEAR = re.compile(r"\bFY\s*(20\d{2})\b", re.IGNORECASE)
 _FISCAL_LABEL = re.compile(
     r"\b(?:Q([1-4])\s+FY\s*(20\d{2})|FY\s*(20\d{2})(?:\s+Q([1-4]))?)\b",
